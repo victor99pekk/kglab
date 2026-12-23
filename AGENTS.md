@@ -33,6 +33,13 @@ A sample prompt is “Implement A01 from docs/agents/A01.md in its assigned work
 3. Run ticket tests and `python3 tools/agent_worktrees.py scope A01`, substituting your ID. It checks pending commits, staged, unstaged and untracked non-ignored paths. Stage only owned files by name, run `git diff --cached --check`, then make a local commit prefixed with the ID. Rerun scope and confirm your worktree is clean.
 4. Return the ID, branch, path, SHA, changed behavior, tests, known limitations and any integration checks still owed. Do not merge, rebase, force-push, clean someone else's files or update a shared progress file.
 
+## Cross-branch review before each merge
+
+1. Fetch both maintainers’ branches. Compare the incoming diff with the latest integration merge and the related tasks. Check that the local branch matches the reviewed remote SHA. Check ownership, including any separately approved change to the plan.
+2. Follow a real input through producer and consumer. Compare IDs, types, language handling, offsets, error behavior, provenance and stored output. Check that labels stay outside the pipeline and that existing callers still work. Prefer a shared implementation when two stages need the same rule.
+3. Look for repeated document scans, redundant copies and linear lookups inside loops. If performance is in doubt, measure the same input at two sizes. Keep timing thresholds out of unit tests.
+4. Test the proposed combination in a disposable checkout before merging. Include a negative case and run the actual components together. Add a regression for each mismatch. Run Ruff on the changed Python files and rerun affected tests after each merge. Record the reviewed commits, findings, fixes and test counts in the handoff.
+
 ## Coordinator instructions
 
 Only the coordinator merges. Keep `main` unchanged until the complete release is accepted. Review each task diff and check incoming commits again after every integration change.

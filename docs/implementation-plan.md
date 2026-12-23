@@ -43,6 +43,8 @@ Record completions on your team board. No agent edits the plan to mark its ticke
 - Estimates are focused engineering days including tests, not agent wall times or guarantees. The 20 work orders total about **20–34 engineer-days**. Allow **3–5 working weeks for two maintainers** with overlap and review. Re-estimate after wave 1. Limit active implementations to four across the team and unreviewed changes to two per maintainer.
 - Keep one integration branch. Start each branch from the latest merged prerequisites. Merge shared contracts first, then one reviewed ticket at a time. Run affected tests after each merge and the full default suite at every wave gate. Until A08 isolates the existing driver test, also run the suite with `uv sync --locked --extra dev --extra neo4j` followed by `uv run --no-sync python -m pytest -q -o addopts= --tb=short`. Record the known driver gap separately from regressions. From wave 3 onward the default dev suite must pass on its own. Keep the base fixed during a wave. Use a separate merge commit for each reviewed branch. If only a combined test fails, assign the fix to the owner of the faulty boundary. Never ask a reviewer to weaken an assertion to unblock a merge.
 
+Follow the [cross-branch review](../AGENTS.md#cross-branch-review-before-each-merge) for each incoming task, including changes from the other maintainer. Check semantics and efficiency on the proposed combination before merging.
+
 ### Suggested integration checkpoints
 
 - After wave 0, A and B review one JSON example and its expected counts side by side. Confirm the label keys never enter processing. Freeze the shared signatures before dispatching consumers.
