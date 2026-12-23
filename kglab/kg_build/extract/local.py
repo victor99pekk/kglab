@@ -25,11 +25,20 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from typing import NamedTuple, TypeAlias
 
-from kglab._shared.records import Candidate, Chunk, Extraction, Mention, make_mention, validate
+from kglab._shared.records import (
+    Candidate,
+    Chunk,
+    Extraction,
+    Mention,
+    make_chunk,
+    make_mention,
+    validate,
+)
+from kglab._shared.text import PARAGRAPH_END, is_abbreviation, matches_language
 from kglab._shared.types import Document
 
 #: Change this whenever ``rules`` can return something different for the same input.
-RULES_VERSION = "1"
+RULES_VERSION = "2"
 
 Extracted: TypeAlias = tuple[tuple[Mention, ...], tuple[Candidate, ...]]
 EntityCallback: TypeAlias = Callable[[Document, Chunk], Iterable[Mention]]
@@ -44,8 +53,8 @@ _STATEMENT = re.compile(
     rf" (?P<object>(?:St\. )?{_WORD}(?: {_WORD}){{0,5}})[.!]?"
 )
 
-# A period after one of these does not end a sentence.
-_ABBREVIATION = re.compile(
+# Titles and abbreviations that cannot serve as names on their own.
+_NOT_A_NAME_ABBREVIATION = re.compile(
     r"adm|approx|capt|cf|cmdr|col|dr|esp|etc|fr|ft|gen|gov|hon|jr|lt|maj|messrs|mr|mrs|ms|"
     r"mt|prof|rep|rev|sen|sgt|sr|st|vs",
     re.IGNORECASE,
@@ -89,7 +98,7 @@ def _is_name(text: str) -> bool:
         word[0].isupper()
         and not word.endswith(("'s", "’s"))
         and not _NOT_A_NAME.fullmatch(word)
-        and not _ABBREVIATION.fullmatch(word)
+        and not _NOT_A_NAME_ABBREVIATION.fullmatch(word)
         for word in words
     )
 
@@ -104,7 +113,7 @@ def _sentence_start(text: str, start: int) -> int | None:
         i = begin
         while i and text[i - 1].isspace():
             i -= 1
-        if i == 0 or text.count("\n", i, begin) > 1:
+        if i == 0 or PARAGRAPH_END.search(text, i, begin):
             return begin
         last = text[i - 1]
         if unicodedata.category(last) != "So" or last in _NEGATING_SYMBOLS:
@@ -115,7 +124,7 @@ def _sentence_start(text: str, start: int) -> int | None:
     if last == ".":
         # Rejects ellipses, initials, "e.g." and titles, where the sentence goes on.
         token = re.split(r"[\s(\[\"'“‘]", text[max(0, i - 32) : i - 1])[-1]
-        if len(token) < 2 or "." in token or _ABBREVIATION.fullmatch(token):
+        if len(token) < 2 or "." in token or is_abbreviation(token):
             return None
     return begin
 
@@ -124,7 +133,7 @@ def _ends_sentence(text: str, end: int) -> bool:
     following = end
     while following < len(text) and text[following].isspace():
         following += 1
-    if following == len(text) or text.count("\n", end, following) > 1:
+    if following == len(text) or PARAGRAPH_END.search(text, end, following):
         return True
     # A lowercase continuation means the period belonged to an abbreviation.
     return text[end - 1] in ".!" and following > end and not text[following].islower()
@@ -155,12 +164,12 @@ def rules(document: Document, chunk: Chunk) -> Extracted:
     Every mention is an exact source slice and every candidate cites its whole
     sentence. Anything outside the documented sentence shape is skipped.
     """
-    if document.language.casefold().split("-")[0] != "en":
+    if not matches_language(document.language, "en"):
         raise ValueError(
             f"rules supports only English, but document {document.doc_id!r} has language "
             f"{document.language!r}. Filter it out or use an extractor for that language."
         )
-    if chunk.doc_id != document.doc_id or document.content[chunk.start : chunk.end] != chunk.text:
+    if chunk != make_chunk(document, chunk.start, chunk.end):
         raise ValueError(f"Chunk {chunk.id!r} is not a slice of document {document.doc_id!r}")
     mentions: list[Mention] = []
     candidates: list[Candidate] = []
@@ -203,6 +212,11 @@ def compose(
 
     def extract(document: Document, chunk: Chunk) -> Extracted:
         mentions = _records(entities(document, chunk), Mention, "entities")
+        for mention in mentions:
+            if mention.doc_id != chunk.doc_id or not (
+                chunk.start <= mention.start < mention.end <= chunk.end
+            ):
+                raise ValueError(f"Invalid mention {mention.id!r} outside chunk {chunk.id!r}")
         candidates = _records(relations(document, chunk, mentions), Candidate, "relations")
         validate(Extraction((document,), (chunk,), mentions, candidates, None))
         return mentions, candidates

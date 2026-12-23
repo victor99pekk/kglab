@@ -24,7 +24,7 @@ Usage::
     from kglab.data import Data, RandomSampler
 
     Data.list()
-    Data.download("wikipedia", path="data/wikipedia/", sampler=RandomSampler(count=100))
+    Data.download("wikipedia", path="data/wikipedia.jsonl", sampler=RandomSampler(count=100))
 """
 
 import json

@@ -33,13 +33,13 @@ from typing import Any
 from kglab._shared.identity import exact_digest
 from kglab._shared.records import (
     Dataset,
-    Extraction,
     Labels,
-    _sources,
     make_mention,
     revision,
-    validate,
+    source_key,
+    validate_document,
 )
+from kglab._shared.text import matches_language
 from kglab._shared.types import Document
 
 _SUFFIXES = (".jsonl", ".json", ".csv", ".txt")
@@ -55,7 +55,7 @@ def read_documents(
 
     Args:
         documents: Any iterable, including a generator.
-        languages: Accepted language codes. ``None`` accepts every language.
+        languages: Accepted tags, including regional variants of each code. ``None`` accepts every language.
 
     Raises:
         TypeError: If an item is not a ``Document``.
@@ -86,7 +86,7 @@ def from_paths(
 
     Args:
         paths: Files or directories.
-        languages: Accepted language codes. Pass ``("vi",)`` for Vietnamese input, or
+        languages: Accepted tags, including regional variants of each code. Pass ``("vi",)`` for Vietnamese input, or
             ``None`` to accept every language. A row without a language is ``"en"``.
 
     Raises:
@@ -257,18 +257,20 @@ def _read(
             raise TypeError(f"{where}: expected a Document, got {type(item).__name__}")
         document = replace(item)
         try:
-            validate(Extraction((document,), (), (), (), None))
+            validate_document(document)
             if not document.content.strip():
                 raise ValueError(f"document {document.doc_id!r} has no text")
             if not document.language.strip():
                 raise ValueError(f"document {document.doc_id!r} has no language")
-            if languages is not None and document.language not in languages:
+            if languages is not None and not any(
+                matches_language(document.language, code) for code in languages
+            ):
                 raise ValueError(
                     f"document {document.doc_id!r} has unsupported language "
                     f"{document.language!r}. Accepted: {sorted(languages)}"
                 )
             text = revision(document)
-            record = exact_digest(_sources((document,)))
+            record = exact_digest(source_key(document))
         except ValueError as exc:
             raise ValueError(f"{where}: {exc}") from exc
         if document.doc_id not in seen:

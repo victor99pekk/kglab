@@ -218,3 +218,15 @@ def test_reject_lossy_metadata(snapshot, metadata):
     snapshot.extraction.documents[0].metadata = metadata
     with pytest.raises(ValueError, match="Metadata"):
         to_record(snapshot)
+
+
+def test_reused_document_recomputes_revision_without_serializing_derived_state():
+    doc = Document("Alice founded Acme.", doc_id="d")
+    before = revision(doc)
+    first = make_mention(doc, 0, 5, "PERSON")
+    doc.content = "Alice founded Beta."
+    assert before != revision(doc)
+    assert revision(doc) == revision(replace(doc))
+    assert first.id != make_mention(doc, 0, 5, "PERSON").id
+    payload = to_record(Extraction((doc,), (), (), (), None))
+    assert set(payload["documents"][0]) == {"doc_id", "content", "language", "source", "metadata"}

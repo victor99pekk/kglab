@@ -1,9 +1,4 @@
-"""A03 component tests.
-
-Run the additional end-to-end check after B03, B04 and A04 are integrated:
-    uv run --no-sync python -m pytest -q -o addopts= -o 'python_functions=check_*' \
-        tests/test_assembly.py::check_fixture_to_json
-"""
+"""Assembly and end-to-end checks for the local graph components."""
 
 import json
 from dataclasses import replace
@@ -240,8 +235,8 @@ def test_missing_endpoint_never_becomes_a_placeholder():
         assemble(ext, exact(ext.mentions))
 
 
-def check_fixture_to_json(tmp_path):
-    """Coordinator check requiring the actual sibling implementations on one revision."""
+def test_fixture_to_json(tmp_path):
+    """Run real sources, chunking, rules, assembly and persistence without reference labels."""
     from kglab.data import tiny
     from kglab.kg_build.extract.local import rules
     from kglab.kg_export.snapshot import load_json, save_json, to_networkx
@@ -259,6 +254,10 @@ def check_fixture_to_json(tmp_path):
     ext = Extraction(documents, tuple(chunks), tuple(mentions), tuple(candidates), None)
     snapshot = assemble(ext, exact(ext.mentions))
     assert len(snapshot.membership) == 4
+    assert sample.labels is not None
+    assert set(sample.labels.clusters) == set(snapshot.membership)
+    assert all(not doc.metadata for doc in documents)
+    assert not set(sample.labels.clusters.values()).intersection(snapshot.membership.values())
     assert len(snapshot.entities) == 3
     assert _triples(snapshot) == {(ALICE, "works_at", ACME), (BOB, "works_at", ACME)}
     path = tmp_path / "tiny.json"
@@ -266,3 +265,21 @@ def check_fixture_to_json(tmp_path):
     restored = load_json(path)
     assert restored == snapshot
     assert len(to_networkx(restored)) == 7
+
+
+@pytest.mark.parametrize("separator", ["\n\n", "\r\n\r\n", "\r\r", "\u2029"])
+def test_source_and_extractor_agree_on_english_paragraphs(tmp_path, separator):
+    from kglab.data import from_paths
+    from kglab.kg_build.extract.local import rules
+    from kglab.preprocess.local import sentences, whole
+
+    path = tmp_path / "input.jsonl"
+    statement = "Alice works at Acme"
+    text = separator.join(["People", statement, "Places"])
+    path.write_text(json.dumps({"text": text, "language": "EN-GB"}), encoding="utf-8")
+    (doc,) = from_paths(path).documents
+    assert doc.language == "EN-GB"
+    for chunker in (sentences, whole):
+        (claim,) = [claim for chunk in chunker(doc) for claim in rules(doc, chunk)[1]]
+        assert claim.predicate == "works_at"
+        assert text[claim.start : claim.end] == statement

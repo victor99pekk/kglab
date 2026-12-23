@@ -8,7 +8,6 @@ semantic comparisons. A document's source (including a URL) is always semantic.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 from collections.abc import Iterable
@@ -29,10 +28,13 @@ def _semantic(metadata: dict) -> dict:
     return {k: v for k, v in metadata.items() if k not in _OPERATIONAL}
 
 
+def source_key(doc: Document) -> tuple:
+    """Compare replayed inputs and snapshot sources using the same semantic fields."""
+    return doc.doc_id, doc.content, doc.source, doc.language, _semantic(doc.metadata)
+
+
 def _sources(documents: Iterable[Document]) -> tuple:
-    return tuple(
-        (d.doc_id, d.content, d.source, d.language, _semantic(d.metadata)) for d in documents
-    )
+    return tuple(map(source_key, documents))
 
 
 def _required(value: str, field_name: str) -> None:
@@ -47,7 +49,7 @@ def _span(start: int | None, end: int | None, lower: int, upper: int) -> None:
 
 def revision(document: Document) -> str:
     """SHA-256 of the original UTF-8 bytes, without Unicode or case normalization."""
-    return hashlib.sha256(document.content.encode("utf-8")).hexdigest()
+    return document.content_revision
 
 
 def input_digest(documents: Iterable[Document]) -> str:
@@ -300,6 +302,16 @@ def _metadata(value: Any) -> None:
         raise ValueError("Metadata must contain JSON values")
 
 
+def validate_document(doc: Document) -> None:
+    """Check a source record without constructing a temporary extraction."""
+    _required(doc.doc_id, "document ID")
+    if not all(isinstance(s, str) for s in (doc.content, doc.source, doc.language)):
+        raise ValueError(f"Invalid document fields for {doc.doc_id!r}")
+    if not isinstance(doc.metadata, dict):
+        raise ValueError("Document metadata must be a mapping")
+    _metadata(doc.metadata)
+
+
 def validate(snapshot: Snapshot | Extraction) -> None:
     """Validate identities, source locations and references before export or reuse."""
     if isinstance(snapshot, Snapshot):
@@ -318,11 +330,7 @@ def validate(snapshot: Snapshot | Extraction) -> None:
     if docs.keys() & chunks.keys():
         raise ValueError("Document and chunk IDs collide")
     for doc in ext.documents:
-        if not all(isinstance(s, str) for s in (doc.content, doc.source, doc.language)):
-            raise ValueError(f"Invalid document fields for {doc.doc_id!r}")
-        if not isinstance(doc.metadata, dict):
-            raise ValueError("Document metadata must be a mapping")
-        _metadata(doc.metadata)
+        validate_document(doc)
     for chunk in ext.chunks:
         parent = docs.get(chunk.doc_id)
         if parent is None or chunk != make_chunk(parent, chunk.start, chunk.end):

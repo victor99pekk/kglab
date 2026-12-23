@@ -26,7 +26,7 @@ def exact(mentions: tuple[Mention, ...]) -> dict[str, str]:
     """
     seen: dict[str, Mention] = {}
     membership = {}
-    types = {}
+    types: dict[str, str] = {}
     for mention in mentions:
         kind = normalized_type(mention)
         if seen.setdefault(mention.id, mention) != mention:

@@ -322,3 +322,20 @@ def test_compose_does_not_hide_a_missing_model():
     document = Document("Alice founded Acme.", doc_id="d")
     with pytest.raises(RuntimeError, match="names-v1"):
         compose(needs_model, _founders)(document, make_chunk(document, 0, 19))
+
+
+def test_custom_extractor_rejects_mentions_from_a_different_chunk():
+    doc = Document("Alice founded Acme. Bob works at Beta.", doc_id="d")
+    chunk = make_chunk(doc, 0, 19)
+    outside = make_mention(doc, 20, 23, "PERSON")
+    extractor = compose(lambda *_: [outside], lambda *_: pytest.fail("unexpected relation call"))
+    with pytest.raises(ValueError, match="outside chunk"):
+        extractor(doc, chunk)
+
+
+def test_rules_reject_a_stale_chunk_even_if_its_slice_is_unchanged():
+    doc = Document("Alice founded Acme. Bob works at Beta.", doc_id="d")
+    chunk = make_chunk(doc, 0, 19)
+    doc.content = "Alice founded Acme. New context."
+    with pytest.raises(ValueError, match="not a slice"):
+        rules(doc, chunk)

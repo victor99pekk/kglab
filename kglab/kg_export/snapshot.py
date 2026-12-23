@@ -126,10 +126,8 @@ def to_networkx(snapshot: Snapshot) -> nx.DiGraph:
             text = ""
             if citation.chunk_id is not None:
                 text = documents[citation.source].content[citation.start : citation.end]
-                if text not in edge["source_texts"]:
-                    edge["source_texts"].append(text)
-                if citation.chunk_id not in edge["source_chunk_ids"]:
-                    edge["source_chunk_ids"].append(citation.chunk_id)
+                edge["source_texts"].append(text)
+                edge["source_chunk_ids"].append(citation.chunk_id)
             edge["relations"].append(
                 {
                     "predicate": fact.predicate,
@@ -138,6 +136,11 @@ def to_networkx(snapshot: Snapshot) -> nx.DiGraph:
                     "evidence_sentence": text,
                 }
             )
+    # Preserve citation order without scanning an ever-growing list for each citation.
+    for _, _, attrs in graph.edges(data=True):
+        if "source_texts" in attrs:
+            for field in ("source_texts", "source_chunk_ids"):
+                attrs[field] = list(dict.fromkeys(attrs[field]))
     return graph
 
 
