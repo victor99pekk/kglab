@@ -78,6 +78,12 @@ def from_paths(
     back to the URL and then to the document ID, so a record stays equal when its
     file moves. The paths are kept in ``metadata["machine_path"]``.
 
+    Known limitation: a row without an ``id`` or ``url`` gets its ID from the file name
+    and row number. Inserting, removing or reordering rows therefore changes the IDs of
+    later rows, and renaming the file changes all of them. Files with the same name read
+    in separate calls also share these IDs. Give every row an explicit ``id`` if the
+    file will change or its graph will be extended later.
+
     Args:
         paths: Files or directories.
         languages: Accepted language codes. Pass ``("vi",)`` for Vietnamese input, or
