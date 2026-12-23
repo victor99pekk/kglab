@@ -1,4 +1,4 @@
-"""kg-generator — Research toolkit for building high-quality KGs for LLM training.
+"""KGLab — Research toolkit for building high-quality KGs for LLM training.
 
 Quick start::
 
@@ -23,5 +23,5 @@ See ``docs/tutorial.md`` for a full walkthrough and ``docs/api_reference.md``
 for the complete API.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"
 __all__ = ["__version__"]

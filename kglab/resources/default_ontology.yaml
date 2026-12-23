@@ -1,0 +1,301 @@
+# Default Ontology Configuration
+# Defines the entity types, relationship types, and attributes for the knowledge graph.
+#
+# Entity-type labels use spaCy-compatible short names (PERSON, ORG, GPE, …)
+# so they work seamlessly with both spaCy-based and LLM-based extraction.
+
+entity_types:
+  PERSON:
+    description: "A human individual"
+    example: "Marie Curie"
+  ORG:
+    description: "A company, institution, or organized group"
+    example: "Google"
+  GPE:
+    description: "A geopolitical entity (country, city, state)"
+    example: "Hanoi"
+  LOC:
+    description: "A physical or geographic place (non-GPE)"
+    example: "Mount Everest"
+  CONCEPT:
+    description: "An abstract idea, topic, or theme"
+    example: "Machine Learning"
+  EVENT:
+    description: "An occurrence or happening"
+    example: "World War II"
+  PRODUCT:
+    description: "A tangible or digital product"
+    example: "iPhone"
+  WORK_OF_ART:
+    description: "A creative work (book, film, paper, etc.)"
+    example: "Attention Is All You Need"
+  DATE:
+    description: "A calendar date or time expression"
+    example: "2024-01-15"
+  DOCUMENT:
+    description: "A document, article, web page, or other textual resource"
+    example: "https://example.com/article42"
+
+  # ── Extended spaCy NER types ─────────────────────────────────────
+  # The remaining labels the spaCy extractor can emit.  Declaring them
+  # keeps the schema complete so ontology validation never flags a
+  # legitimate spaCy type as out-of-schema.
+  NORP:
+    description: "A nationality, religious, or political group"
+    example: "Buddhists"
+  FAC:
+    description: "A building, airport, highway, or other facility"
+    example: "SFO Airport"
+  LAW:
+    description: "A law, regulation, or legal document"
+    example: "GDPR"
+  LANGUAGE:
+    description: "A named language"
+    example: "Vietnamese"
+  MONEY:
+    description: "A monetary value or currency"
+    example: "$1 million"
+  QUANTITY:
+    description: "A measurement or quantity"
+    example: "500 kilometers"
+  CARDINAL:
+    description: "A numeral that does not fall under another type"
+    example: "two"
+  ORDINAL:
+    description: "An ordinal number"
+    example: "first"
+  TIME:
+    description: "A time of day or period"
+    example: "3:00 PM"
+  PERCENT:
+    description: "A percentage"
+    example: "80%"
+
+# Relationship types optionally specify domain/range entity types.
+# Predicates without domain/range (or with symmetric: true) are treated as
+# symmetric and applicable to any entity-type pair.
+relationship_types:
+  # Person ↔ Org
+  works_at:
+    description: "Employment relationship"
+    domain: "PERSON"
+    range: "ORG"
+  founded:
+    description: "Founder relationship"
+    domain: "PERSON"
+    range: "ORG"
+  studied_at:
+    description: "Educational relationship"
+    domain: "PERSON"
+    range: "ORG"
+  # Person ↔ Location
+  lives_in:
+    description: "Residence"
+    domain: "PERSON"
+    range: "GPE"
+  born_in:
+    description: "Place of birth"
+    domain: "PERSON"
+    range: "GPE"
+  died_in:
+    description: "Place of death"
+    domain: "PERSON"
+    range: "GPE"
+  # Person ↔ Person
+  knows:
+    description: "Acquaintance"
+    domain: "PERSON"
+    range: "PERSON"
+    symmetric: true
+  collaborated_with:
+    description: "Collaboration"
+    domain: "PERSON"
+    range: "PERSON"
+    symmetric: true
+  # Person ↔ Other
+  created:
+    description: "Creator relationship"
+    domain: "PERSON"
+    range: "PRODUCT"
+  participated_in:
+    description: "Event participation"
+    domain: "PERSON"
+    range: "EVENT"
+  authored:
+    description: "Authorship"
+    domain: "PERSON"
+    range: "WORK_OF_ART"
+  born_on:
+    description: "Date of birth"
+    domain: "PERSON"
+    range: "DATE"
+  # Org ↔ Location
+  located_in:
+    description: "Physical containment"
+    domain: "ORG"
+    range: "GPE"
+  headquartered_in:
+    description: "Headquarters location"
+    domain: "ORG"
+    range: "GPE"
+  # Org ↔ Org
+  subsidiary_of:
+    description: "Corporate hierarchy"
+    domain: "ORG"
+    range: "ORG"
+  partnered_with:
+    description: "Business partnership"
+    domain: "ORG"
+    range: "ORG"
+    symmetric: true
+  # Org ↔ Other
+  produces:
+    description: "Product manufacturing"
+    domain: "ORG"
+    range: "PRODUCT"
+  organized:
+    description: "Event organization"
+    domain: "ORG"
+    range: "EVENT"
+  published:
+    description: "Publication"
+    domain: "ORG"
+    range: "WORK_OF_ART"
+  founded_by:
+    description: "Founder relationship (inverse)"
+    domain: "ORG"
+    range: "PERSON"
+  # Event ↔ Location / Date
+  took_place_in:
+    description: "Event location"
+    domain: "EVENT"
+    range: "GPE"
+  occurred_on:
+    description: "Event date"
+    domain: "EVENT"
+    range: "DATE"
+  involved:
+    description: "Event involvement"
+    domain: "EVENT"
+    range: "ORG"
+  # Work ↔ Person / Date
+  authored_by:
+    description: "Authorship (inverse)"
+    domain: "WORK_OF_ART"
+    range: "PERSON"
+  published_on:
+    description: "Publication date"
+    domain: "WORK_OF_ART"
+    range: "DATE"
+  cites:
+    description: "Citation between works"
+    domain: "WORK_OF_ART"
+    range: "WORK_OF_ART"
+  # Document ↔ Document
+  hyperlinks_to:
+    description: "Hyperlink from one document to another"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+  shares_authors_with:
+    description: "Documents with overlapping authors"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+    symmetric: true
+  extends:
+    description: "One document builds upon or extends another"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+  contradicts:
+    description: "Conflicting findings between documents"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+    symmetric: true
+  summarizes:
+    description: "One document summarizes another"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+  shares_topic_with:
+    description: "Documents covering the same topic"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+    symmetric: true
+  shares_reference_with:
+    description: "Documents citing the same references"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+    symmetric: true
+  is_part_of_series:
+    description: "Document belongs to an ordered series"
+    domain: "DOCUMENT"
+    range: "DOCUMENT"
+  # Chunk ↔ Document
+  part_of:
+    description: "A chunk is part of its parent document"
+    domain: "Chunk"
+    range: "Document"
+    kind: "structural"
+  next:
+    description: "A chunk precedes another chunk within the same document"
+    domain: "Chunk"
+    range: "Chunk"
+    kind: "structural"
+  appears_in:
+    description: "An entity appears in a specific chunk"
+    domain: "Entity"
+    range: "Chunk"
+    kind: "structural"
+  # Untyped semantic metadata. Rule extraction does not infer these relations.
+  associated_with:
+    description: "Generic association"
+    symmetric: true
+  related_to:
+    description: "Loose association"
+    symmetric: true
+
+attributes:
+  PERSON:
+    name:
+      functional: true
+    birth_date:
+      functional: true
+    nationality:
+      functional: true
+    occupation: {}
+  ORG:
+    name:
+      functional: true
+    founded_date:
+      functional: true
+    industry: {}
+    headquarters:
+      functional: true
+  GPE:
+    name:
+      functional: true
+    country:
+      functional: true
+    coordinates:
+      functional: true
+  LOC:
+    name:
+      functional: true
+    country:
+      functional: true
+    coordinates:
+      functional: true
+  WORK_OF_ART:
+    title:
+      functional: true
+    publish_date:
+      functional: true
+    authors: {}
+    url:
+      functional: true
+  EVENT:
+    name:
+      functional: true
+    date:
+      functional: true
+    location:
+      functional: true
+    participants: {}

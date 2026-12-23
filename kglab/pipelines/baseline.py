@@ -28,6 +28,7 @@ pipe.execute()
 
 from __future__ import annotations
 
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +61,6 @@ from kglab.kg_export.graph_store import (
 )
 from kglab.kg_export.neo4j.builder import Neo4jGraphBuilder
 from kglab.pipelines._base import Pipeline
-
-_DEFAULT_ONTOLOGY_PATH = Path(__file__).parents[2] / "configs" / "default_ontology.yaml"
 
 _PREPROCESS_ROOT = Path(__file__).parents[1] / "preprocess"
 #: Languages fully supported by the default preprocessing stages
@@ -229,16 +228,13 @@ class Baseline(Pipeline):
     # ── Internal helpers ───────────────────────────────────────
 
     def _load_ontology(self) -> Ontology:
-        """Load the ontology from the path given at construction time."""
+        """Use an explicit ontology when provided, otherwise the packaged default."""
         ontology_path = self._config.get("ontology_path")
         if ontology_path:
             return Ontology.from_yaml(Path(ontology_path))
-        if _DEFAULT_ONTOLOGY_PATH.exists():
-            return Ontology.from_yaml(_DEFAULT_ONTOLOGY_PATH)
-        raise FileNotFoundError(
-            "No ontology found. Pass ontology_path= to the pipeline or place "
-            f"a YAML file at {_DEFAULT_ONTOLOGY_PATH}"
-        )
+        default = resources.files("kglab") / "resources" / "default_ontology.yaml"
+        with resources.as_file(default) as path:
+            return Ontology.from_yaml(path)
 
     # ── Stage methods ──────────────────────────────────────────
 

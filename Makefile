@@ -4,15 +4,15 @@ SHELL   := /bin/bash
 # Config & Variables
 # ═══════════════════════════════════════════════════════════
 
-INPUT      ?= data/wikipedia/
+INPUT      ?=
 OUTPUT     ?=
 VARIANT    ?= surface
 NEO4J      ?= 0
 CLEAR_NEO4J ?= 0
-LINKING    ?= 0
 EXP        ?= kg/001_baseline
 
 WIKI_COUNT        ?= 3
+WIKI_ENRICH       := False
 WIKI_LANGUAGE     ?= en
 WIKI_SNAPSHOT     ?= 20231101
 WIKI_OUTPUT       ?= data/wikipedia/random_articles.jsonl
@@ -48,11 +48,11 @@ help:
 	@echo "Usage: make <target> [INPUT=...] [OUTPUT=...] [VARIANT=surface|semantic] [EXP=...] [WIKI_COUNT=20]"
 	@echo ""
 	@echo "── Setup ────────────────────────────────────────────"
-	@echo "   install           Sync dependencies with uv + download spaCy model"
+	@echo "   install           Sync locked core dependencies with uv"
 	@echo "   clean             Remove generated output folders"
 	@echo ""
 	@echo "── Data ─────────────────────────────────────────────"
-	@echo "   download-wikipedia  Download + enrich Wikipedia articles as JSONL"
+	@echo "   download-wikipedia  Download Wikipedia articles as JSONL"
 	@echo "   enrich-wikipedia    Add outgoing hyperlinks to existing Wikipedia JSONL"
 	@echo "   wikipedia-full      Download + enrich Wikipedia articles in one step"
 	@echo ""
@@ -65,11 +65,11 @@ help:
 	@echo "── Pipeline ─────────────────────────────────────────"
 	@echo "   build-kg          Run the full pipeline (preprocess → build KG → evaluate → export)"
 	@echo "   experiment        Run an experiment from a YAML config (set EXP= path)"
-	@echo "   neo4j-upload      Upload an existing knowledge_graph.json to Neo4j (clears first)"
+	@echo "   neo4j-upload      Upload an existing knowledge_graph.json to Neo4j without clearing the database"
 	@echo ""
 	@echo "── Neo4j ────────────────────────────────────────────"
-	@echo "   make build-kg NEO4J=1              # stream the KG directly into Neo4j while building"
-	@echo "   make build-kg NEO4J=1 CLEAR_NEO4J=1  # wipe Neo4j first, then stream"
+	@echo "   make build-kg INPUT=corpus/ NEO4J=1              # stream the KG directly into Neo4j while building"
+	@echo "   make build-kg INPUT=corpus/ NEO4J=1 CLEAR_NEO4J=1  # wipe Neo4j first, then stream"
 	@echo ""
 	@echo "── Pipeline Variants ────────────────────────────────"
 	@echo "   surface           Fast: spaCy sm + string matching resolution"
@@ -81,22 +81,21 @@ help:
 	@echo "── Quick Start ──────────────────────────────────────"
 	@echo "   make install                                   # one-time setup"
 	@echo "   make test                                      # verify everything works"
-	@echo "   make build-kg                                  # baseline pipeline (default)"
-	@echo "   make build-kg VARIANT=semantic                  # semantic pipeline (recommended)"
-	@echo "   make build-kg NEO4J=1                           # stream directly into Neo4j"
+	@echo "   make build-kg INPUT=corpus/                    # baseline pipeline (default)"
+	@echo "   make build-kg INPUT=corpus/ VARIANT=semantic   # semantic pipeline (recommended)"
+	@echo "   make build-kg INPUT=corpus/ NEO4J=1            # stream directly into Neo4j"
 	@echo "   make experiment                                # baseline experiment (001)"
 	@echo "   make neo4j-upload GRAPH_PATH=generated_KGs/KG_0/knowledge_graph.json"
-	@echo "   make download-wikipedia WIKI_COUNT=50          # download + enrich 50 articles"
-	@echo "   make wikipedia-full WIKI_COUNT=50              # same as download-wikipedia (always enriches)"
+	@echo "   make download-wikipedia WIKI_COUNT=50          # download 50 articles"
+	@echo "   make wikipedia-full WIKI_COUNT=50              # download and enrich with live hyperlinks"
 
 # ═══════════════════════════════════════════════════════════
 # Setup
 # ═══════════════════════════════════════════════════════════
 
-## install: Set up the project and install all dependencies
+## install: Install core dependencies
 install:
-	uv sync --all-extras
-	uv run python -m spacy download en_core_web_sm
+	uv sync --locked
 
 ## clean: Remove generated output folders
 clean:
@@ -108,26 +107,23 @@ clean:
 
 ## build-kg: Run the full pipeline (preprocess → build KG → evaluate → export)
 build-kg:
-	@neo4j_flag=""; clear_flag=""; linking_flag=""; output_flag=""; \
+	@test -n "$(INPUT)" || { echo "Set INPUT to a corpus path." >&2; exit 2; }
+	@neo4j_flag=""; clear_flag=""; output_flag=""; \
 	if [ "$(NEO4J)" = "1" ]; then neo4j_flag="--neo4j"; fi; \
 	if [ "$(CLEAR_NEO4J)" = "1" ]; then clear_flag="--clear-neo4j"; fi; \
-	if [ "$(LINKING)" = "1" ]; then linking_flag="--linking"; fi; \
 	if [ -n "$(OUTPUT)" ]; then output_flag="-o $(OUTPUT)"; fi; \
-	uv run python main.py -i $(INPUT) $$output_flag --variant $(VARIANT) $$neo4j_flag $$clear_flag $$linking_flag
+	uv run $(if $(filter 1,$(NEO4J)),--extra neo4j) python main.py -i "$(INPUT)" $$output_flag --variant $(VARIANT) $$neo4j_flag $$clear_flag
 
 ## experiment: Run an experiment from a YAML config file (EXP relative to experiments/)
 experiment:
 	uv run python main.py --experiment experiments/$(EXP)/config.yaml
 
-## neo4j-upload: Upload a knowledge_graph.json to Neo4j (always clears first)
+## neo4j-upload: Upload a knowledge_graph.json to Neo4j without clearing the database
 ##   make neo4j-upload GRAPH=kg/002_llm                  # experiments/kg/002_llm/results/
 ##   make neo4j-upload GRAPH_PATH=/tmp/polygraph_test/knowledge_graph.json   # arbitrary path
+neo4j-upload: export UPLOAD_PATH = $(if $(GRAPH_PATH),$(GRAPH_PATH),experiments/$(GRAPH)/results/knowledge_graph.json)
 neo4j-upload:
-	@if [ -n "$(GRAPH_PATH)" ]; then \
-		uv run python -c "from dotenv import load_dotenv; load_dotenv(); from kglab.kg_export.neo4j.upload import upload_graph; upload_graph('$(GRAPH_PATH)', clear=True); print('Uploaded $(GRAPH_PATH) to Neo4j (cleared first)')"; \
-	else \
-		uv run python -c "from dotenv import load_dotenv; load_dotenv(); from kglab.kg_export.neo4j.upload import upload_graph; upload_graph('experiments/$(GRAPH)/results/knowledge_graph.json', clear=True); print('Uploaded experiments/$(GRAPH)/results/knowledge_graph.json to Neo4j (cleared first)')"; \
-	fi
+	uv run --extra neo4j python -c "import os; from dotenv import load_dotenv; from kglab.kg_export.neo4j.upload import upload_graph; load_dotenv(); upload_graph(os.environ['UPLOAD_PATH'], clear=False)"
 
 # ═══════════════════════════════════════════════════════════
 # Dev
@@ -135,25 +131,26 @@ neo4j-upload:
 
 ## test: Run the test suite
 test:
-	uv run pytest tests/ -v
+	uv run --extra dev --extra neo4j pytest tests/ -v
 
 ## download-wikipedia: Download Wikipedia articles as KGLab JSONL
 ##   make download-wikipedia WIKI_STRATEGY=degree WIKI_COUNT=20 WIKI_TARGET_DEGREE=3.0
 ##   make download-wikipedia WIKI_EXCLUDE_NS=""  # include all namespaces
 download-wikipedia:
-	uv run python -c "from kglab.data import Data, RandomSampler, SpecificSampler, DegreeSampler; \
+	uv run --extra data python -c "from kglab.data import Data, RandomSampler, SpecificSampler, DegreeSampler; \
 	sampler = DegreeSampler(count=$(WIKI_COUNT), target_degree=$(WIKI_TARGET_DEGREE), max_scan=$(WIKI_MAX_SCAN)$(WIKI_SEED_ARG), exclude_namespaces=[ns for ns in '$(WIKI_EXCLUDE_NS)'.split(',') if ns]) if '$(WIKI_STRATEGY)' == 'degree' else (SpecificSampler() if '$(WIKI_STRATEGY)' == 'specific' else RandomSampler(count=$(WIKI_COUNT), max_scan=$(WIKI_MAX_SCAN)$(WIKI_SEED_ARG))); \
-	Data.download('wikipedia', path='$(WIKI_OUTPUT)', language='$(WIKI_LANGUAGE)', snapshot='$(WIKI_SNAPSHOT)', sampler=sampler)"
+	Data.download('wikipedia', path='$(WIKI_OUTPUT)', language='$(WIKI_LANGUAGE)', snapshot='$(WIKI_SNAPSHOT)', sampler=sampler, enrich=$(WIKI_ENRICH))"
 
 ## enrich-wikipedia: Add outgoing Wikipedia hyperlinks to existing JSONL
 enrich-wikipedia:
-	uv run python -c "from kglab.data import Data; Data.enrich('wikipedia', input_path='$(WIKI_OUTPUT)', language='$(WIKI_LANGUAGE)')"
+	uv run --extra data python -c "from kglab.data import Data; Data.enrich('wikipedia', input_path='$(WIKI_OUTPUT)', language='$(WIKI_LANGUAGE)')"
 
 ## download-data: Download Wikipedia data (edit values in tools/data_retrieval/download_data.py)
 download-data:
-	uv run python tools/data_retrieval/download_data.py
+	uv run --extra data python tools/data_retrieval/download_data.py
 
-## wikipedia-full: Download + enrich Wikipedia articles (download always enriches)
+## wikipedia-full: Download Wikipedia articles and request live enrichment
+wikipedia-full: WIKI_ENRICH = True
 wikipedia-full: download-wikipedia
 	@echo "Done — $(WIKI_OUTPUT) ready with hyperlinks"
 
