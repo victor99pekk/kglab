@@ -39,6 +39,16 @@ Credentials do not belong in a ``cache_key``. As a safeguard, top-level options 
 like one (``api_key``, ``token``, ``password``, ``client_secret`` and similar) are left
 out, so do not use those names for a setting that changes the output. Keys are digests
 and no stage option is ever written to a file.
+
+**Known limitations.**
+
+* The versions of ``sentences`` and ``whole`` are declared here in ``_VERSIONS``, not
+  beside the chunkers in ``kglab.preprocess.local``. Anyone who changes the output of a
+  chunker must raise its version here. Otherwise outdated extractions look reusable.
+* A declared ``cache_key`` is trusted. If it omits something that changes the output,
+  different methods share a key and the wrong extraction can be reused without an error.
+* The digests in a saved file detect damage and accidental edits. They are not
+  signatures and do not protect against deliberate forgery.
 """
 
 from __future__ import annotations
