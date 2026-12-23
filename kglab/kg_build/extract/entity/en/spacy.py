@@ -8,7 +8,10 @@ logger = logging.getLogger(__name__)
 
 
 class SpacyExtractor(EntityExtractor):
-    """Extract named entities and noun-phrase concepts with spaCy (English)."""
+    """Extract named entities and noun-phrase concepts with spaCy (English).
+
+    The model loads on first use. A model that is not installed raises RuntimeError.
+    """
 
     def __init__(self, model_name: str = "en_core_web_lg") -> None:
         self.model_name = model_name
@@ -17,19 +20,16 @@ class SpacyExtractor(EntityExtractor):
     @property
     def nlp(self):
         if self._nlp is None:
+            import spacy
+
             try:
-                import spacy
-
                 self._nlp = spacy.load(self.model_name)
-            except OSError:
-                logger.warning(
-                    "spaCy model '%s' not found. Install with: python -m spacy download %s",
-                    self.model_name,
-                    self.model_name,
-                )
-                import spacy
-
-                self._nlp = spacy.blank("en")
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Could not load spaCy model {self.model_name!r}. Install it with: "
+                    f"python -m spacy download {self.model_name}. "
+                    "entity_method='regex' needs no model, but finds only untyped names."
+                ) from exc
         return self._nlp
 
     def extract(self, text: str) -> list[Entity]:

@@ -3,6 +3,9 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+import spacy
+
 import kglab.kg_build.extract as extract_module
 from kglab._shared import Ontology
 from kglab.benchmark_pipeline.config import ExperimentConfig
@@ -137,6 +140,60 @@ def test_ontology_rule_extractor_does_not_fallback_for_unmatched_types():
     )
 
     assert relations == []
+
+
+def test_ontology_rule_extractor_separates_founded_from_works_at():
+    alice = Entity(name="Alice", label="PERSON")
+    acme = Entity(name="Acme Inc.", label="ORG")
+
+    relations = OntologyRuleRelationExtractor(ontology=_load_test_ontology()).extract(
+        "Alice founded Acme Inc. Alice works at Acme Inc.", [acme, alice]
+    )
+
+    assert [(s, p, o) for s, p, o, *_ in relations] == [
+        (alice.id, "founded", acme.id),
+        (alice.id, "works_at", acme.id),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alice never worked at Acme.",
+        "Alice does not work at Acme.",
+        "Alice visited Acme.",
+        "Alice and Acme were in the news.",
+        "It is false that Alice works at Acme.",
+    ],
+)
+def test_ontology_rule_extractor_does_not_guess_from_cooccurrence(text):
+    entities = [Entity(name="Alice", label="PERSON"), Entity(name="Acme", label="ORG")]
+
+    assert OntologyRuleRelationExtractor(_load_test_ontology()).extract(text, entities) == []
+
+
+def test_ontology_rule_extractor_requires_matching_types_and_a_declared_predicate():
+    text = "Alice founded Acme."
+    alice, acme = Entity(name="Alice", label="PERSON"), Entity(name="Acme", label="ORG")
+    mistyped = Entity(name="Acme", label="GPE")
+    only_works_at = Ontology(
+        relationship_types={"works_at": {"domain": "PERSON", "range": "ORG"}},
+    )
+
+    assert OntologyRuleRelationExtractor(_load_test_ontology()).extract(text, [alice, acme])
+    assert not OntologyRuleRelationExtractor(_load_test_ontology()).extract(text, [alice, mistyped])
+    assert not OntologyRuleRelationExtractor(only_works_at).extract(text, [alice, acme])
+
+
+def test_missing_spacy_model_raises_instead_of_using_blank_english(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("blank English must not replace a requested model")
+
+    monkeypatch.setattr(spacy, "blank", refuse)
+    extractor = create_entity_method("spacy", model_name="kglab_missing_model")
+
+    with pytest.raises(RuntimeError, match="spacy download kglab_missing_model"):
+        extractor.extract("Alice works at Acme.")
 
 
 def test_structural_relations_are_not_extraction_patterns():
