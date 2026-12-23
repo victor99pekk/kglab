@@ -5,13 +5,12 @@ Exports: DataLoader
 
 from __future__ import annotations
 
-import csv
-import json
 import logging
 from collections.abc import Iterator
 from pathlib import Path
 
 from kglab._shared import Document
+from kglab.data.local import read_rows
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +32,11 @@ class DataLoader:
             means source records use ``body`` and ``doc_id`` instead of
             ``text`` and ``id``. Unknown fields are passed through to
             ``Document.metadata`` unchanged.
+
+    The document ID is the ``id`` field, then ``url``, then ``<path>#<index>``.
+    A damaged row raises ``ValueError`` with its file and row. This loader accepts
+    empty text and repeated IDs, and logs a warning when a repeated ID has different
+    text. :func:`kglab.data.from_paths` rejects both.
     """
 
     def __init__(
@@ -49,16 +53,7 @@ class DataLoader:
 
     def load(self, paths: list[Path]) -> list[Document]:
         """Load documents from a list of file/directory paths."""
-        documents: list[Document] = []
-
-        for path in paths:
-            if path.is_dir():
-                for ext in self.supported:
-                    for file_path in path.rglob(f"*.{ext}"):
-                        documents.extend(self._load_file(file_path))
-            else:
-                documents.extend(self._load_file(path))
-
+        documents = list(self.iter_documents(paths))
         logger.info(f"Loaded {len(documents)} documents from {len(paths)} path(s)")
         return documents
 
@@ -75,14 +70,26 @@ class DataLoader:
            because the format requires it.  Prefer JSONL (``.jsonl``)
            or CSV for true streaming.
         """
+        first_text: dict[str, int] = {}
         for path in paths:
-            if path.is_dir():
-                for ext in self.supported:
-                    for file_path in path.rglob(f"*.{ext}"):
-                        yield from self._iter_file(file_path)
-                        # We can't count without consuming, but the caller can
-            else:
-                yield from self._iter_file(path)
+            for document in self._iter_path(path):
+                text = hash(document.content)
+                if first_text.setdefault(document.doc_id, text) != text:
+                    logger.warning(
+                        "Document ID %r in %s was already read with different text",
+                        document.doc_id,
+                        document.source,
+                    )
+                yield document
+
+    def _iter_path(self, path: Path) -> Iterator[Document]:
+        """Yield documents from one file, or from a directory in sorted order."""
+        if path.is_dir():
+            for ext in self.supported:
+                for file_path in sorted(path.rglob(f"*.{ext}")):
+                    yield from self._iter_file(file_path)
+        else:
+            yield from self._iter_file(path)
 
     def _iter_file(self, path: Path) -> Iterator[Document]:
         """Yield documents from a single file without accumulating."""
@@ -90,69 +97,18 @@ class DataLoader:
 
         if suffix == ".txt":
             yield from self._load_txt(path)
-        elif suffix == ".json":
-            yield from self._load_json(path)
-        elif suffix == ".jsonl":
-            yield from self._iter_jsonl(path)
-        elif suffix == ".csv":
-            yield from self._iter_csv(path)
+        elif suffix in (".json", ".jsonl", ".csv"):
+            for number, row in read_rows(path):
+                yield self._make_doc(row, path, number - 1)
         else:
             logger.warning(f"Unsupported format: {suffix} — skipping {path}")
-
-    def _iter_jsonl(self, path: Path) -> Iterator[Document]:
-        """Yield documents from a JSONL file line-by-line."""
-        with open(path, encoding="utf-8") as f:
-            for i, line in enumerate(f):
-                if line.strip():
-                    yield self._make_doc(json.loads(line), path, i)
-
-    def _iter_csv(self, path: Path) -> Iterator[Document]:
-        """Yield documents from a CSV file row-by-row."""
-        with open(path, encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for i, row in enumerate(reader):
-                yield self._make_doc(row, path, i)
-
-    def _load_file(self, path: Path) -> list[Document]:
-        suffix = path.suffix.lower()
-
-        if suffix == ".txt":
-            return self._load_txt(path)
-        elif suffix == ".json":
-            return self._load_json(path)
-        elif suffix == ".jsonl":
-            return self._load_jsonl(path)
-        elif suffix == ".csv":
-            return self._load_csv(path)
-        else:
-            logger.warning(f"Unsupported format: {suffix} — skipping {path}")
-            return []
 
     def _load_txt(self, path: Path) -> list[Document]:
         text = path.read_text(encoding="utf-8")
         return [Document(content=text, source=str(path), doc_id=str(path))]
 
     def _load_json(self, path: Path) -> list[Document]:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return [self._make_doc(item, path, i) for i, item in enumerate(data)]
-        return [self._make_doc(data, path, 0)]
-
-    def _load_jsonl(self, path: Path) -> list[Document]:
-        docs = []
-        with open(path, encoding="utf-8") as f:
-            for i, line in enumerate(f):
-                if line.strip():
-                    docs.append(self._make_doc(json.loads(line), path, i))
-        return docs
-
-    def _load_csv(self, path: Path) -> list[Document]:
-        docs = []
-        with open(path, encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for i, row in enumerate(reader):
-                docs.append(self._make_doc(row, path, i))
-        return docs
+        return [self._make_doc(row, path, number - 1) for number, row in read_rows(path)]
 
     def _make_doc(self, item: dict, path: Path, index: int) -> Document:
         """Build a Document from a parsed record using the field mapping."""
@@ -161,7 +117,10 @@ class DataLoader:
         url_key = self._field("url")
 
         content = str(item.get(text_key, item.get("content", "")))
-        doc_id = str(item.get(url_key) or item.get(id_key) or f"{path}#{index}")
+        explicit = item.get(id_key)
+        if explicit is None or explicit == "":
+            explicit = item.get(url_key) or f"{path}#{index}"
+        doc_id = str(explicit)
 
         # All fields except content source fields go into metadata
         skip_keys = {text_key, id_key, "content"}

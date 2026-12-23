@@ -7,7 +7,7 @@ matches them against other documents' ``metadata["url"]``.
 
 import logging
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from kglab._shared import Document
 from kglab.kg_build.extract.document_relation._base import (
@@ -50,9 +50,9 @@ class HyperlinkExtractor(DocumentRelationExtractor):
         return doc_entities, triples
 
 
-def _build_url_index(documents: list[Document]) -> dict[str, str]:
+def _build_url_index(documents: list[Document]) -> dict[str | tuple[str, ...], str]:
     """Map normalized URLs → document entity IDs."""
-    index: dict[str, str] = {}
+    index: dict[str | tuple[str, ...], str] = {}
     for doc in documents:
         doc_url = doc.metadata.get("url", "")
         if doc_url:
@@ -62,8 +62,18 @@ def _build_url_index(documents: list[Document]) -> dict[str, str]:
     return index
 
 
-def _normalize_url(url: str) -> str:
-    """Normalize a URL for matching: strip trailing slash, fragment, lowercase host."""
+def _normalize_url(url: str) -> str | tuple[str, ...]:
+    """Return a lookup key: strip trailing slash and fragment, lowercase the host.
+
+    Wikipedia article URLs also treat spaces, underscores and percent encoding as
+    equivalent. No other site has that rule. The key never replaces the URL itself.
+    """
+    parts = urlsplit(url)
+    host = parts.netloc.lower()
+    if host.endswith(".wikipedia.org") and parts.path.startswith("/wiki/"):
+        title = unquote(parts.path.removeprefix("/wiki/").rstrip("/")).replace("_", " ")
+        return parts.scheme, host, " ".join(title.split()), parts.query
+
     parsed = urlparse(url)
     normalized = f"{parsed.scheme}://{parsed.netloc.lower()}{parsed.path.rstrip('/')}"
     if parsed.query:
