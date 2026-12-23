@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,6 +43,9 @@ class Document:
     doc_id: str = ""
     language: str = "en"
     metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.metadata = deepcopy(self.metadata)
 
     def __repr__(self) -> str:
         preview = self.content[:60].replace("\n", " ")
