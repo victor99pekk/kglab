@@ -25,18 +25,11 @@ from types import SimpleNamespace
 
 from kglab.kg_export.graph_store import GraphStore, create_graph_store
 from kglab.kg_export.json.exporter import GraphExporter
+from kglab.kg_export.snapshot import export_graphml, load_json, save_json, to_networkx
 
 # ── Function API ────────────────────────────────────────────────
 
 exporter = SimpleNamespace()
-
-
-def _to_json(graph, entities, triples, path, metadata=None):
-    GraphExporter().export(graph, entities, triples, output_dir=path.parent, formats=["json"])
-
-
-def _to_graphml(graph, path):
-    GraphExporter().export(graph, [], [], output_dir=path.parent, formats=["graphml"])
 
 
 def _to_graph_db(json_path, *, backend: str = "neo4j", clear: bool = False, **kwargs):
@@ -70,9 +63,18 @@ def _to_neo4j(json_path, clear=False):
     _to_graph_db(json_path, backend="neo4j", clear=clear)
 
 
-exporter.to_json = _to_json
-exporter.to_graphml = _to_graphml
+exporter.to_json = GraphExporter.to_json
+exporter.to_graphml = GraphExporter.to_graphml
 exporter.to_graph_db = _to_graph_db
 exporter.to_neo4j = _to_neo4j
 
-__all__ = ["GraphExporter", "GraphStore", "create_graph_store", "exporter"]
+__all__ = [
+    "GraphExporter",
+    "GraphStore",
+    "create_graph_store",
+    "exporter",
+    "save_json",
+    "load_json",
+    "to_networkx",
+    "export_graphml",
+]

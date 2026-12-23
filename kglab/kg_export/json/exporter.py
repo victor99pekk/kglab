@@ -3,12 +3,86 @@
 import csv
 import json
 import logging
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import networkx as nx
 
+from kglab._shared.identity import entity_id
+from kglab.kg_export.snapshot import _write_graphml, _write_json
+
 logger = logging.getLogger(__name__)
+
+
+def _legacy_predicate(value: str) -> str:
+    # NetworkXGraphWriter capitalizes structural predicates.
+    return value.lower() if value in {"PART_OF", "NEXT", "APPEARS_IN"} else value
+
+
+def _legacy_lists(graph, entities, triples):
+    """Check live Baseline lists against the graph without mutating caller data.
+
+    Older Baseline builds use entity_id("Document", raw_id) in their lists.
+    Translate only that known alias, never a document's display name. Legacy
+    hashing folds case, so an alias can denote multiple raw documents.
+    """
+    aliases = defaultdict(list)
+    for node, props in graph.nodes(data=True):
+        if props.get("type") == "Document":
+            aliases[entity_id("Document", node)].append(node)
+
+    def resolve(key):
+        if key in graph:
+            return key
+        candidates = aliases.get(key, [])
+        if len(candidates) != 1:
+            raise ValueError(f"Legacy migration required: missing or ambiguous endpoint {key!r}")
+        return candidates[0]
+
+    rows = []
+    seen = set()
+    for row in entities:
+        key = resolve(row.get("id"))
+        node_type = graph.nodes[key].get("type")
+        if key in seen or (node_type and "type" in row and row["type"] != node_type):
+            raise ValueError(f"Legacy migration required: conflicting entity {key!r}")
+        seen.add(key)
+        rows.append({**row, "id": key})
+    if rows and len(rows) != graph.number_of_nodes():
+        raise ValueError("Legacy migration required: entity list is missing graph nodes")
+
+    # Empty lists are supported for graph-only callers. Never fill gaps by
+    # manufacturing nodes or inferring facts from other lists.
+    records = []
+    by_pair = defaultdict(set)
+    for t in triples:
+        if not 3 <= len(t) <= 7:
+            raise ValueError("Legacy triples require 3 to 7 fields")
+        subject, predicate, target = resolve(t[0]), t[1], resolve(t[2])
+        by_pair[subject, target].add(_legacy_predicate(predicate))
+        record = {
+            "subject": subject,
+            "predicate": predicate,
+            "object": target,
+            "evidence_sentence": t[3] if len(t) > 3 else "",
+            "source_chunk_id": t[4] if len(t) > 4 else "",
+            "description": t[5] if len(t) > 5 else "",
+        }
+        if len(t) > 6:
+            record["confidenceScore"] = t[6]
+        records.append(record)
+
+    if by_pair:
+        for subject, target, props in graph.edges(data=True):
+            expected = by_pair.pop((subject, target), None)
+            predicates = {_legacy_predicate(p) for p in props.get("predicates", [])}
+            relations = {_legacy_predicate(r["predicate"]) for r in props.get("relations", [])}
+            if not expected or any(keys and keys != expected for keys in (predicates, relations)):
+                raise ValueError("Legacy migration required: graph and triple lists disagree")
+        if by_pair:
+            raise ValueError("Legacy migration required: triples contain edges missing from graph")
+    return rows, records
 
 
 class GraphExporter:
@@ -24,22 +98,24 @@ class GraphExporter:
         metadata: dict[str, Any] | None = None,
     ) -> list[Path]:
         """Export to all requested formats, returning paths of written files."""
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
         formats = formats or ["json"]
         output_paths: list[Path] = []
 
         for fmt in formats:
             if fmt == "json":
                 output_paths.append(
-                    self._to_json(
+                    self.to_json(
                         graph,
                         entities,
                         triples,
-                        output_dir,
+                        output_dir / "knowledge_graph.json",
                         metadata=metadata,
                     )
                 )
             elif fmt == "graphml":
-                output_paths.append(self._to_graphml(graph, output_dir))
+                output_paths.append(self.to_graphml(graph, output_dir / "knowledge_graph.graphml"))
             elif fmt == "neo4j_csv":
                 output_paths.extend(self._to_neo4j_csv(graph, entities, output_dir))
             elif fmt == "rdf":
@@ -53,127 +129,38 @@ class GraphExporter:
         return output_paths
 
     @staticmethod
-    def _normalize_node_props(data: dict[str, Any]) -> dict[str, Any]:
-        """Filter node properties to match what Neo4j stores, per node type.
-
-        This ensures .json and .graphml exports use the same attribute set
-        as the Neo4j upload command.
-        """
-        node_type = data.get("type", "")
-        cleaned: dict[str, Any] = {
-            "id": data.get("id", ""),
-            "type": node_type,
-        }
-
-        if node_type == "Chunk":
-            source_list = data.get("source", [])
-            if isinstance(source_list, list) and source_list:
-                cleaned["source"] = source_list[0]
-            else:
-                cleaned["source"] = str(source_list) if source_list else ""
-            cleaned["text"] = data.get("text", "")
-            cleaned["tokenCount"] = data.get("tokenCount", 0)
-            cleaned["index"] = data.get("index", 0)
-            cleaned["upload_date"] = data.get("upload_date", "")
-        elif node_type == "Document":
-            cleaned["name"] = data.get("name", data.get("id", ""))
-            cleaned["description"] = data.get("description", "")
-            cleaned["source"] = data.get("source", [])
-            cleaned["chunk_count"] = data.get("chunk_count", 0)
-            cleaned["upload_date"] = data.get("upload_date", "")
-        else:
-            # Entity node
-            cleaned["name"] = data.get("name", data.get("id", ""))
-            cleaned["description"] = data.get("description", "")
-            cleaned["importanceScore"] = data.get("importanceScore", 0.0)
-            cleaned["confidenceScore"] = data.get("confidenceScore", 1.0)
-            cleaned["embedding"] = data.get("embedding")
-
-        return cleaned
-
-    def _to_json(
-        self,
+    def to_json(
         graph: nx.DiGraph,
         entities: list[dict[str, Any]],
         triples: list[tuple[str, ...]],
-        output_dir: Path,
+        path: str | Path,
         metadata: dict[str, Any] | None = None,
+        *,
+        overwrite: bool = True,
     ) -> Path:
-        """Export as a single JSON file (node-link + entity/triple lists).
+        """Write the legacy node-link payload, retaining the caller's properties.
 
-        Node properties are normalized to match the Neo4j attribute schema.
+        Legacy exports replace an existing file by default for Baseline compatibility.
+        Use save_json for a lossless, versioned snapshot with overwrite protection.
         """
-        path = output_dir / "knowledge_graph.json"
-        graph_data = nx.node_link_data(graph)
-
-        # Normalize node properties to match Neo4j schema
-        for node in graph_data.get("nodes", []):
-            normalized = self._normalize_node_props(node)
-            node.clear()
-            node.update(normalized)
-
-        # Convert triples to serializable format
-        triple_dicts = [
-            {
-                "subject": t[0],
-                "predicate": t[1],
-                "object": t[2],
-                "evidence_sentence": t[3] if len(t) > 3 else "",
-                "source_chunk_id": t[4] if len(t) > 4 else "",
-                "description": t[5] if len(t) > 5 else "",
-            }
-            for t in triples
-        ]
-
+        rows, records = _legacy_lists(graph, entities, triples)
         output = {
             "metadata": metadata or {},
-            "graph": graph_data,
-            "entities": entities,
-            "triples": triple_dicts,
+            "graph": nx.node_link_data(graph),
+            "entities": rows,
+            "triples": records,
             "stats": {
                 "num_nodes": graph.number_of_nodes(),
                 "num_edges": graph.number_of_edges(),
                 "num_triples": len(triples),
             },
         }
+        return _write_json(output, Path(path), overwrite=overwrite)
 
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(output, f, indent=2, ensure_ascii=False)
-
-        logger.info(f"  JSON -> {path}")
-        return path
-
-    def _to_graphml(self, graph: nx.DiGraph, output_dir: Path) -> Path:
-        """Export as GraphML (for tools like Gephi, Cytoscape).
-
-        Node properties are normalized to match the Neo4j attribute schema.
-        """
-        path = output_dir / "knowledge_graph.graphml"
-
-        # Copy graph to avoid mutating the original
-        g = graph.copy()
-
-        # Normalize node properties to match Neo4j schema, then serialize
-        for node, data in g.nodes(data=True):
-            normalized = self._normalize_node_props({**data, "id": node})
-            data.clear()
-            data.update(normalized)
-            for k, v in list(data.items()):
-                if isinstance(v, list | dict):
-                    data[k] = json.dumps(v, ensure_ascii=False)
-                elif v is None:
-                    data[k] = ""
-
-        for _, _, data in g.edges(data=True):
-            for k, v in list(data.items()):
-                if isinstance(v, list | dict):
-                    data[k] = json.dumps(v, ensure_ascii=False)
-                elif v is None:
-                    data[k] = ""
-
-        nx.write_graphml(g, str(path))
-        logger.info(f"  GraphML -> {path}")
-        return path
+    @staticmethod
+    def to_graphml(graph: nx.DiGraph, path: str | Path, *, overwrite: bool = True) -> Path:
+        """Write a GraphML projection, encoding nested properties as JSON strings."""
+        return _write_graphml(graph, Path(path), overwrite=overwrite)
 
     def _to_neo4j_csv(
         self,
