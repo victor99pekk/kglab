@@ -1,0 +1,188 @@
+{
+  "namesakes": {
+    "documents": [
+      {"id": "namesake-1", "text": "Alex Kim works at Acme.", "source": "fixture:namesake-1", "language": "en"},
+      {"id": "namesake-2", "text": "Alex Kim works at Beta.", "source": "fixture:namesake-2", "language": "en"}
+    ],
+    "mentions": [
+      {"doc_id": "namesake-1", "start": 0, "end": 8, "type": "PERSON", "key": "person:alex-kim-1", "text": "Alex Kim", "external_id": "staff:1"},
+      {"doc_id": "namesake-1", "start": 18, "end": 22, "type": "ORG", "key": "org:acme", "text": "Acme"},
+      {"doc_id": "namesake-2", "start": 0, "end": 8, "type": "PERSON", "key": "person:alex-kim-2", "text": "Alex Kim", "external_id": "staff:2"},
+      {"doc_id": "namesake-2", "start": 18, "end": 22, "type": "ORG", "key": "org:beta", "text": "Beta"}
+    ],
+    "facts": [
+      ["person:alex-kim-1", "works_at", "org:acme"],
+      ["person:alex-kim-2", "works_at", "org:beta"]
+    ],
+    "evidence": [
+      {
+        "fact": ["person:alex-kim-1", "works_at", "org:acme"],
+        "doc_id": "namesake-1",
+        "start": 0,
+        "end": 23,
+        "text": "Alex Kim works at Acme."
+      },
+      {
+        "fact": ["person:alex-kim-2", "works_at", "org:beta"],
+        "doc_id": "namesake-2",
+        "start": 0,
+        "end": 23,
+        "text": "Alex Kim works at Beta."
+      }
+    ],
+    "expected": {"documents": 2, "mentions": 4, "entities": 4, "facts": 2, "evidence_spans": 2, "same_entity_pairs": 0}
+  },
+  "aliases": {
+    "documents": [
+      {"id": "alias-1", "text": "🎻 Zoë Müller works at Acme. Zoë founded Beta.", "source": "fixture:alias-1", "language": "en"}
+    ],
+    "mentions": [
+      {"doc_id": "alias-1", "start": 2, "end": 12, "type": "PERSON", "key": "person:zoe-muller", "text": "Zoë Müller"},
+      {"doc_id": "alias-1", "start": 22, "end": 26, "type": "ORG", "key": "org:acme", "text": "Acme"},
+      {"doc_id": "alias-1", "start": 28, "end": 31, "type": "PERSON", "key": "person:zoe-muller", "text": "Zoë"},
+      {"doc_id": "alias-1", "start": 40, "end": 44, "type": "ORG", "key": "org:beta", "text": "Beta"}
+    ],
+    "facts": [
+      ["person:zoe-muller", "works_at", "org:acme"],
+      ["person:zoe-muller", "founded", "org:beta"]
+    ],
+    "evidence": [
+      {
+        "fact": ["person:zoe-muller", "works_at", "org:acme"],
+        "doc_id": "alias-1",
+        "start": 0,
+        "end": 27,
+        "text": "🎻 Zoë Müller works at Acme."
+      },
+      {
+        "fact": ["person:zoe-muller", "founded", "org:beta"],
+        "doc_id": "alias-1",
+        "start": 28,
+        "end": 45,
+        "text": "Zoë founded Beta."
+      }
+    ],
+    "expected": {"documents": 1, "mentions": 4, "entities": 3, "facts": 2, "evidence_spans": 2, "same_entity_pairs": 1}
+  },
+  "two_predicates": {
+    "documents": [
+      {"id": "predicates-1", "text": "Alice founded Acme. Alice works at Acme.", "source": "fixture:predicates-1", "language": "en"}
+    ],
+    "mentions": [
+      {"doc_id": "predicates-1", "start": 0, "end": 5, "type": "PERSON", "key": "person:alice", "text": "Alice"},
+      {"doc_id": "predicates-1", "start": 14, "end": 18, "type": "ORG", "key": "org:acme", "text": "Acme"},
+      {"doc_id": "predicates-1", "start": 20, "end": 25, "type": "PERSON", "key": "person:alice", "text": "Alice"},
+      {"doc_id": "predicates-1", "start": 35, "end": 39, "type": "ORG", "key": "org:acme", "text": "Acme"}
+    ],
+    "facts": [
+      ["person:alice", "founded", "org:acme"],
+      ["person:alice", "works_at", "org:acme"]
+    ],
+    "evidence": [
+      {
+        "fact": ["person:alice", "founded", "org:acme"],
+        "doc_id": "predicates-1",
+        "start": 0,
+        "end": 19,
+        "text": "Alice founded Acme."
+      },
+      {
+        "fact": ["person:alice", "works_at", "org:acme"],
+        "doc_id": "predicates-1",
+        "start": 20,
+        "end": 40,
+        "text": "Alice works at Acme."
+      }
+    ],
+    "expected": {"documents": 1, "mentions": 4, "entities": 2, "facts": 2, "evidence_spans": 2, "same_entity_pairs": 2}
+  },
+  "overlapping_chunks": {
+    "documents": [
+      {"id": "overlap-1", "text": "Alice works at Acme. Bob works at Acme. Cara works at Beta.", "source": "fixture:overlap-1", "language": "en"}
+    ],
+    "chunks": [
+      {"doc_id": "overlap-1", "start": 0, "end": 39, "text": "Alice works at Acme. Bob works at Acme."},
+      {"doc_id": "overlap-1", "start": 21, "end": 59, "text": "Bob works at Acme. Cara works at Beta."}
+    ],
+    "mentions": [
+      {"doc_id": "overlap-1", "start": 0, "end": 5, "type": "PERSON", "key": "person:alice", "text": "Alice"},
+      {"doc_id": "overlap-1", "start": 15, "end": 19, "type": "ORG", "key": "org:acme", "text": "Acme"},
+      {"doc_id": "overlap-1", "start": 21, "end": 24, "type": "PERSON", "key": "person:bob", "text": "Bob"},
+      {"doc_id": "overlap-1", "start": 34, "end": 38, "type": "ORG", "key": "org:acme", "text": "Acme"},
+      {"doc_id": "overlap-1", "start": 40, "end": 44, "type": "PERSON", "key": "person:cara", "text": "Cara"},
+      {"doc_id": "overlap-1", "start": 54, "end": 58, "type": "ORG", "key": "org:beta", "text": "Beta"}
+    ],
+    "facts": [
+      ["person:alice", "works_at", "org:acme"],
+      ["person:bob", "works_at", "org:acme"],
+      ["person:cara", "works_at", "org:beta"]
+    ],
+    "evidence": [
+      {
+        "fact": ["person:alice", "works_at", "org:acme"],
+        "doc_id": "overlap-1",
+        "start": 0,
+        "end": 20,
+        "text": "Alice works at Acme."
+      },
+      {
+        "fact": ["person:bob", "works_at", "org:acme"],
+        "doc_id": "overlap-1",
+        "start": 21,
+        "end": 39,
+        "text": "Bob works at Acme."
+      },
+      {
+        "fact": ["person:cara", "works_at", "org:beta"],
+        "doc_id": "overlap-1",
+        "start": 40,
+        "end": 59,
+        "text": "Cara works at Beta."
+      }
+    ],
+    "expected": {
+      "documents": 1,
+      "mentions": 6,
+      "entities": 5,
+      "facts": 3,
+      "evidence_spans": 3,
+      "same_entity_pairs": 1,
+      "chunks": 2,
+      "mention_sightings": 8,
+      "evidence_sightings": 4
+    }
+  },
+  "false_claim": {
+    "documents": [
+      {"id": "false-1", "text": "Alice never worked at Beta. Alice works at Acme.", "source": "fixture:false-1", "language": "en"}
+    ],
+    "mentions": [
+      {"doc_id": "false-1", "start": 0, "end": 5, "type": "PERSON", "key": "person:alice", "text": "Alice"},
+      {"doc_id": "false-1", "start": 22, "end": 26, "type": "ORG", "key": "org:beta", "text": "Beta"},
+      {"doc_id": "false-1", "start": 28, "end": 33, "type": "PERSON", "key": "person:alice", "text": "Alice"},
+      {"doc_id": "false-1", "start": 43, "end": 47, "type": "ORG", "key": "org:acme", "text": "Acme"}
+    ],
+    "facts": [
+      ["person:alice", "works_at", "org:acme"]
+    ],
+    "evidence": [
+      {
+        "fact": ["person:alice", "works_at", "org:acme"],
+        "doc_id": "false-1",
+        "start": 28,
+        "end": 48,
+        "text": "Alice works at Acme."
+      }
+    ],
+    "false_claims": [
+      {
+        "fact": ["person:alice", "works_at", "org:beta"],
+        "doc_id": "false-1",
+        "start": 0,
+        "end": 27,
+        "text": "Alice never worked at Beta."
+      }
+    ],
+    "expected": {"documents": 1, "mentions": 4, "entities": 3, "facts": 1, "evidence_spans": 1, "same_entity_pairs": 1}
+  }
+}
