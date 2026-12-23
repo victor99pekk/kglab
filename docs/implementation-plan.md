@@ -185,7 +185,7 @@ Wave 0 · high · 1–2 days
 
 **Needs** none.
 
-**Own** `kglab/data/_api.py`, `kglab/data/_wikipedia.py`, `kglab/data/_snapshot.py`, `tests/test_wikipedia_samplers.py`, `tests/test_wikipedia_snapshot.py`. B03 handles public Dataset objects.
+**Own** `kglab/data/_api.py`, `kglab/data/_wikipedia.py`, `kglab/data/_snapshot.py`, `tests/test_wikipedia_samplers.py`, `tests/test_wikipedia_snapshot.py`, `tests/test_ingest.py` for the opt-in enrichment regression only. B03 handles public Dataset objects.
 
 - Remove the alarm, signal handler and `os._exit(0)` entirely. Close resource handles without changing global interpreter behavior. Change automatic live enrichment into an explicit opt-in. Accept one JSONL file path and reject directories with an actionable example. Update old behavior tests honestly.
 - Expose `_wikipedia.snapshot(path, *, count, seed, language="en", snapshot_id="20231101", revision=None, max_scan=10000, min_chars=200, force=False) -> Path`. Reuse bounded reservoir sampling. Record resolved source revision, filter, seed, requested and scanned counts, page IDs, language, attribution and digests in a sidecar. Retain the source ID even when a URL exists. Local reading must not import optional clients or consult remote metadata.
