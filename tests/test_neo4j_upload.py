@@ -1,6 +1,9 @@
 """Tests for canonical KG upload into Neo4j without a live database."""
 
 import json
+import sys
+from importlib.util import find_spec
+from types import SimpleNamespace
 
 import pytest
 
@@ -251,8 +254,6 @@ def test_public_neo4j_uploader_forwards_connection_options(tmp_path, monkeypatch
 
 
 def test_connection_overrides_reach_neo4j_driver(monkeypatch):
-    from neo4j import GraphDatabase
-
     captured = {}
     expected_driver = object()
 
@@ -260,7 +261,12 @@ def test_connection_overrides_reach_neo4j_driver(monkeypatch):
         captured.update({"uri": uri, "auth": auth})
         return expected_driver
 
-    monkeypatch.setattr(GraphDatabase, "driver", fake_driver)
+    if find_spec("neo4j") is None:
+        # Keep testing the same connection arguments in a core-only environment.
+        stub = SimpleNamespace(GraphDatabase=SimpleNamespace(driver=fake_driver))
+        monkeypatch.setitem(sys.modules, "neo4j", stub)
+    else:
+        monkeypatch.setattr("neo4j.GraphDatabase.driver", fake_driver)
 
     driver = upload._get_connection(
         uri="bolt://neo4j.example:7687",
