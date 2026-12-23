@@ -38,3 +38,11 @@ def document_id(source: str, source_document_id: str = "") -> str:
 def chunk_id(parent_id: str, index: int, text: str) -> str:
     """Stable identity for a particular chunk within a document."""
     return stable_id("chunk", parent_id, index, text)
+
+
+def exact_digest(value: object) -> str:
+    """Hash JSON values verbatim, independent of mapping order and legacy normalization."""
+    payload = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
