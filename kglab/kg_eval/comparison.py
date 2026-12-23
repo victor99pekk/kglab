@@ -32,6 +32,17 @@ Every scored section has a ``status``. Undefined rates are None, not zero:
 - ``no_reference``: something predicted, but the labels contain nothing to find.
 - ``nothing_to_score``, or ``no_eligible_pairs`` for resolution: both sides are empty.
 - ``scored``: both sides are nonempty.
+
+Known limitations:
+
+- Because labels are treated as complete, correct entities and facts from unlabeled
+  documents count as errors and lower precision.
+- Matching slows down when a resolver is very noisy, because entities then overlap in
+  large tangled groups. With 2,000 documents and half of the mentions reassigned at
+  random, :func:`score` took 1.3 s and :func:`differences` 1.8 s, against 0.03 s and
+  0.06 s with none reassigned.
+- If the text of a document changed under the same ID, :func:`differences` pairs its
+  occurrences by name and order. The affected records are marked ambiguous.
 """
 
 from __future__ import annotations
