@@ -1,9 +1,19 @@
-"""Dataset download and enrichment — ``kglab.data``.
+"""Datasets, local sources and downloads — ``kglab.data``.
 
-Provides a ``Data`` class with a clean API for downloading and enriching
-supported datasets that feed into KGLab knowledge graph pipelines.
+Four functions produce validated ``Document`` objects::
 
-Adding a new dataset:
+    from kglab import data as datasets
+
+    datasets.tiny()                                              # packaged, with labels
+    datasets.from_paths(["posts.jsonl"])                         # local files
+    datasets.wikipedia(path="sample.jsonl", count=10, seed=7)    # online on first use
+    datasets.read_documents(my_generator())                      # any other source
+
+The first three return a ``Dataset``. A new source needs no registration.
+
+The ``Data`` class downloads and enriches the older registered datasets.
+
+Adding a dataset to ``Data``:
 
 1. Write a module under ``kglab.data/`` with ``download_*`` and
    optionally ``enrich_*`` functions.
@@ -17,13 +27,23 @@ Usage::
     Data.download("wikipedia", path="data/wikipedia/", sampler=RandomSampler(count=100))
 """
 
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from kglab._shared.records import Dataset
 from kglab.data._api import Data
+from kglab.data._snapshot import manifest_path
 from kglab.data._wikipedia import (
+    DEFAULT_MAX_SCAN,
+    DEFAULT_SNAPSHOT,
     DegreeSampler,
     RandomSampler,
     SpecificSampler,
     sampler_from_config,
+    snapshot,
 )
+from kglab.data.local import from_paths, read_documents, tiny
 
 #: Supported datasets.  Each key is a short name, value is a dict with:
 #:
@@ -83,7 +103,71 @@ DATASET_REGISTRY = {
     },
 }
 
+
+def wikipedia(
+    path: str | Path,
+    *,
+    count: int,
+    seed: int,
+    language: str = "en",
+    snapshot_id: str = DEFAULT_SNAPSHOT,
+    revision: str | None = None,
+    max_scan: int = DEFAULT_MAX_SCAN,
+    min_chars: int = 200,
+    force: bool = False,
+) -> Dataset:
+    """Return a repeatable Wikipedia sample, downloading it only on first use.
+
+    The first call writes ``path`` and ``<path>.manifest``. Later calls with the same
+    request check those files and stay offline. Links are never fetched here. To use
+    them, run ``Data.enrich("wikipedia", path, output_path=other)`` and read the
+    result with :func:`from_paths`.
+
+    Args:
+        path: One ``.jsonl`` file.
+        count: Exact number of articles.
+        seed: Sampling seed.
+        language: Wikipedia language code.
+        snapshot_id: Dated Wikimedia dump.
+        revision: Source dataset branch, tag or commit.
+        max_scan: Maximum streamed rows to inspect.
+        min_chars: Skip articles shorter than this.
+        force: Download again and replace existing files.
+
+    Raises:
+        SnapshotError: If local files are damaged or match a different request.
+        HuggingFaceDownloadError: If the download is interrupted or too small.
+    """
+    target = snapshot(
+        path,
+        count=count,
+        seed=seed,
+        language=language,
+        snapshot_id=snapshot_id,
+        revision=revision,
+        max_scan=max_scan,
+        min_chars=min_chars,
+        force=force,
+    )
+    dataset = from_paths(target, languages=(language.lower(),))
+    manifest = json.loads(manifest_path(target).read_text(encoding="utf-8"))
+    return replace(
+        dataset,
+        metadata={
+            **dataset.metadata,
+            "name": "wikipedia",
+            "request": manifest["request"],
+            "source": manifest["source"],
+        },
+    )
+
+
 __all__ = [
+    "Dataset",
+    "from_paths",
+    "read_documents",
+    "tiny",
+    "wikipedia",
     "Data",
     "DATASET_REGISTRY",
     "RandomSampler",
