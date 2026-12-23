@@ -1,0 +1,49 @@
+{
+  "long_paragraph": {
+    "documents": [
+      {
+        "id": "long-1",
+        "text": "Alice opened a small workshop beside the old harbor in the spring. She repaired brass clocks, wooden radios and other quiet machines for her neighbors. Bob arrived one year later with a box of tools and a careful notebook. He listed every repair by date, owner, material and final cost. Together they founded Acme and painted its name above the narrow door. The first winter was slow because the harbor froze for eleven weeks. Visitors returned in April, and the workshop soon needed a second bench. Cara joined to restore maps that had been damaged by salt and rain. Her work brought letters from distant libraries, museums and private collectors. Alice still kept the oldest clock in the window for luck. Bob filled nine more notebooks and stored them on a high shelf. The workshop now closes at noon on Fridays so everyone can walk home early.",
+        "source": "fixture:long-1",
+        "language": "en"
+      }
+    ],
+    "max_words": 120,
+    "expected_spans": [
+      {"doc_id": "long-1", "start": 0, "end": 66, "text": "Alice opened a small workshop beside the old harbor in the spring."},
+      {"doc_id": "long-1", "start": 67, "end": 151, "text": "She repaired brass clocks, wooden radios and other quiet machines for her neighbors."},
+      {"doc_id": "long-1", "start": 152, "end": 222, "text": "Bob arrived one year later with a box of tools and a careful notebook."},
+      {"doc_id": "long-1", "start": 223, "end": 286, "text": "He listed every repair by date, owner, material and final cost."},
+      {"doc_id": "long-1", "start": 287, "end": 357, "text": "Together they founded Acme and painted its name above the narrow door."},
+      {"doc_id": "long-1", "start": 358, "end": 426, "text": "The first winter was slow because the harbor froze for eleven weeks."},
+      {"doc_id": "long-1", "start": 427, "end": 499, "text": "Visitors returned in April, and the workshop soon needed a second bench."},
+      {"doc_id": "long-1", "start": 500, "end": 567, "text": "Cara joined to restore maps that had been damaged by salt and rain."},
+      {"doc_id": "long-1", "start": 568, "end": 648, "text": "Her work brought letters from distant libraries, museums and private collectors."},
+      {"doc_id": "long-1", "start": 649, "end": 706, "text": "Alice still kept the oldest clock in the window for luck."},
+      {"doc_id": "long-1", "start": 707, "end": 770, "text": "Bob filled nine more notebooks and stored them on a high shelf."},
+      {"doc_id": "long-1", "start": 771, "end": 846, "text": "The workshop now closes at noon on Fridays so everyone can walk home early."}
+    ],
+    "expected": {"words": 147, "chunks": 12, "boundaries": 11}
+  },
+  "split_inside_entity": {
+    "documents": [
+      {"id": "entity-1", "text": "Alice works at St. Mary Institute. Bob works at Acme.", "source": "fixture:entity-1", "language": "en"}
+    ],
+    "mentions": [
+      {"doc_id": "entity-1", "start": 0, "end": 5, "type": "PERSON", "key": "person:alice", "text": "Alice"},
+      {"doc_id": "entity-1", "start": 15, "end": 33, "type": "ORG", "key": "org:st-mary", "text": "St. Mary Institute"},
+      {"doc_id": "entity-1", "start": 35, "end": 38, "type": "PERSON", "key": "person:bob", "text": "Bob"},
+      {"doc_id": "entity-1", "start": 48, "end": 52, "type": "ORG", "key": "org:acme", "text": "Acme"}
+    ],
+    "expected_spans": [
+      {"doc_id": "entity-1", "start": 0, "end": 34, "text": "Alice works at St. Mary Institute."},
+      {"doc_id": "entity-1", "start": 35, "end": 53, "text": "Bob works at Acme."}
+    ],
+    "wrong_spans": [
+      {"doc_id": "entity-1", "start": 0, "end": 18, "text": "Alice works at St."},
+      {"doc_id": "entity-1", "start": 19, "end": 34, "text": "Mary Institute."},
+      {"doc_id": "entity-1", "start": 35, "end": 53, "text": "Bob works at Acme."}
+    ],
+    "expected": {"chunks": 2, "entities_preserved": 4, "wrong_entities_preserved": 3}
+  }
+}

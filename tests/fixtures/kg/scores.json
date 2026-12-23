@@ -1,0 +1,35 @@
+{
+  "gold": "kglab/data/fixtures/tiny_labels.json",
+  "predictions": {
+    "perfect": {
+      "facts": [
+        ["person:alice", "works_at", "org:acme"],
+        ["person:bob", "works_at", "org:acme"]
+      ],
+      "expected": {"tp": 2, "fp": 0, "fn": 0, "precision": 1, "recall": 1, "f1": 1}
+    },
+    "spurious_employment": {
+      "facts": [
+        ["person:alice", "works_at", "org:acme"],
+        ["person:bob", "works_at", "org:acme"],
+        ["person:alice", "works_at", "person:bob"]
+      ],
+      "expected": {"tp": 2, "fp": 1, "fn": 0, "precision": 0.6666666666666666, "recall": 1, "f1": 0.8}
+    },
+    "reversed_direction": {
+      "facts": [
+        ["person:alice", "works_at", "org:acme"],
+        ["org:acme", "works_at", "person:bob"]
+      ],
+      "expected": {"tp": 1, "fp": 1, "fn": 1, "precision": 0.5, "recall": 0.5, "f1": 0.5}
+    },
+    "structural_only": {
+      "facts": [],
+      "structural_edges": [
+        ["chunk:A", "part_of", "A"],
+        ["person:alice", "appears_in", "chunk:A"]
+      ],
+      "expected": {"tp": 0, "fp": 0, "fn": 2, "precision": null, "recall": 0, "f1": 0}
+    }
+  }
+}

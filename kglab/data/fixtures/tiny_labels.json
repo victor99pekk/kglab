@@ -1,0 +1,12 @@
+{
+  "mentions": [
+    {"doc_id": "A", "start": 0, "end": 5, "type": "PERSON", "key": "person:alice"},
+    {"doc_id": "A", "start": 15, "end": 19, "type": "ORG", "key": "org:acme"},
+    {"doc_id": "B", "start": 0, "end": 3, "type": "PERSON", "key": "person:bob"},
+    {"doc_id": "B", "start": 13, "end": 17, "type": "ORG", "key": "org:acme"}
+  ],
+  "facts": [
+    ["person:alice", "works_at", "org:acme"],
+    ["person:bob", "works_at", "org:acme"]
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "notice": "Hand-written KGGen-shaped example. Not KGGen output and not a benchmark result.",
+  "entities": ["Acme", "Alice", "Bob"],
+  "edges": ["is employed by", "works for"],
+  "relations": [
+    ["Alice", "is employed by", "Acme"],
+    ["Bob", "works for", "Acme"]
+  ]
+}
