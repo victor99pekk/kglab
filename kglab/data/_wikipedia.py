@@ -1,11 +1,12 @@
 """Wikipedia data — download and enrich KGLab JSONL from HuggingFace + Wikipedia API.
 
-Provides two public functions:
+Provides three functions:
 
-* ``download_wikipedia()`` — stream random articles from ``wikimedia/wikipedia``
-* ``enrich_wikipedia()`` — add outgoing hyperlinks via Wikipedia API
+* ``snapshot()`` — write or reuse a repeatable sample with a provenance manifest
+* ``download_wikipedia()`` — sample articles, including live connected expansion
+* ``enrich_wikipedia()`` — add outgoing hyperlinks via the live Wikipedia API
 
-Both write KGLab-compliant JSONL.  The enrichment step populates a
+All write KGLab-compliant JSONL.  The enrichment step populates a
 ``links`` field that the preprocess ``normalize_links`` →
 ``HyperlinkExtractor`` pipeline uses to create ``hyperlinks_to`` edges.
 """
@@ -13,20 +14,25 @@ Both write KGLab-compliant JSONL.  The enrichment step populates a
 from __future__ import annotations
 
 import contextlib
-import gc
-import json
 import logging
-import os
 import random
 import re
-import signal
 import time
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+from kglab.data._snapshot import (
+    encode_rows,
+    iter_rows,
+    manifest_path,
+    publish,
+    require_jsonl_path,
+    validate,
+    write_atomic,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +188,10 @@ class HuggingFaceDownloadError(RuntimeError):
     """Raised when the public Hugging Face dataset cannot be read."""
 
 
+class WikipediaAPIError(RuntimeError):
+    """Raised when a live Wikipedia API request is interrupted or incomplete."""
+
+
 # ═══════════════════════════════════════════════════════════════
 # Download
 # ═══════════════════════════════════════════════════════════════
@@ -196,6 +206,7 @@ class HuggingFaceWikipediaClient:
         snapshot: str = DEFAULT_SNAPSHOT,
         seed: int | None = None,
         max_scan: int = DEFAULT_MAX_SCAN,
+        revision: str | None = None,
     ) -> None:
         if not language.isalpha() or not 2 <= len(language) <= 12:
             raise ValueError("language must be a Wikipedia language code, for example 'en' or 'vi'")
@@ -209,6 +220,7 @@ class HuggingFaceWikipediaClient:
         self.config = f"{snapshot}.{self.language}"
         self.seed = seed if seed is not None else random.SystemRandom().randrange(2**32)
         self.max_scan = max_scan
+        self.revision = revision
 
     def fetch_random(
         self,
@@ -216,30 +228,36 @@ class HuggingFaceWikipediaClient:
         min_chars: int = 200,
         excluded_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Stream rows and reservoir-sample until ``limit`` usable articles are collected."""
+        """Reservoir-sample ``limit`` usable articles from at most ``max_scan`` rows."""
         if limit < 1:
             return []
+        records, _ = self._sample(limit, min_chars, excluded_ids or set())
+        return records
 
+    def _sample(
+        self, limit: int, min_chars: int, excluded_ids: set[str]
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Return the sample and its scan counts. The first row with an ID wins."""
         try:
             from datasets import load_dataset
         except ImportError as exc:
-            raise HuggingFaceDownloadError(
-                "Missing Hugging Face Datasets. Install with: uv sync --extra data"
-            ) from exc
+            raise HuggingFaceDownloadError(_MISSING_DATASETS) from exc
 
-        dataset = None
+        records: list[dict[str, Any]] = []
+        seen = set(excluded_ids)
+        scanned = eligible = 0
+        rng = random.Random(self.seed)
+        dataset: Any = None
+        rows: Any = None
         try:
             dataset = load_dataset(
                 DEFAULT_DATASET,
                 self.config,
                 split="train",
                 streaming=True,
+                revision=self.revision,
             )
-            rows: Iterable[dict[str, Any]] = dataset
-            records: list[dict[str, Any]] = []
-            excluded = excluded_ids or set()
-            eligible_seen = 0
-            rng = random.Random(self.seed)
+            rows = iter(dataset)
             for scanned, row in enumerate(rows, start=1):
                 record = self.row_to_record(
                     row,
@@ -248,33 +266,32 @@ class HuggingFaceWikipediaClient:
                     downloaded_at=_utc_now(),
                     min_chars=min_chars,
                 )
-                if record is not None and record["id"] not in excluded:
-                    eligible_seen += 1
+                if record is not None and record["id"] not in seen:
+                    seen.add(record["id"])
+                    eligible += 1
                     if len(records) < limit:
                         records.append(record)
                     else:
-                        replacement = rng.randrange(eligible_seen)
+                        replacement = rng.randrange(eligible)
                         if replacement < limit:
                             records[replacement] = record
                 if scanned >= self.max_scan:
                     break
-        except HuggingFaceDownloadError:
-            raise
         except Exception as exc:
             raise HuggingFaceDownloadError(
-                f"could not stream {DEFAULT_DATASET}/{self.config}: {exc}"
+                f"could not stream {DEFAULT_DATASET}/{self.config}; "
+                f"interrupted after {scanned} rows: {exc}"
             ) from exc
         finally:
-            if dataset is not None:
-                _close_dataset(dataset)
+            for resource in (rows, dataset):
+                _close(resource)
 
-        if len(records) >= limit:
-            return records
-
-        raise HuggingFaceDownloadError(
-            f"found {len(records)} usable articles after scanning {self.max_scan} rows; "
-            f"wanted {limit}. Lower --min-chars or raise --max-scan."
-        )
+        if len(records) < limit:
+            raise HuggingFaceDownloadError(
+                f"found {len(records)} usable articles after scanning {scanned} rows "
+                f"(limit {self.max_scan}); wanted {limit}. Lower min_chars or raise max_scan."
+            )
+        return records, {"requested": limit, "scanned": scanned, "eligible": eligible}
 
     @staticmethod
     def row_to_record(
@@ -311,6 +328,139 @@ class HuggingFaceWikipediaClient:
         }
 
 
+_MISSING_DATASETS = "Missing Hugging Face Datasets. Install with: uv sync --extra data"
+
+
+def _resolve_revision(revision: str | None) -> str:
+    """Resolve a dataset branch, tag or commit to an exact commit SHA."""
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise HuggingFaceDownloadError(_MISSING_DATASETS) from exc
+    try:
+        sha = HfApi().dataset_info(DEFAULT_DATASET, revision=revision, timeout=30).sha
+    except Exception as exc:
+        raise HuggingFaceDownloadError(
+            f"could not resolve {DEFAULT_DATASET} revision {revision or 'default'!r}: {exc}"
+        ) from exc
+    if not sha:
+        raise HuggingFaceDownloadError(f"{DEFAULT_DATASET} did not report a source revision")
+    return str(sha)
+
+
+def snapshot(
+    path: str | Path,
+    *,
+    count: int,
+    seed: int,
+    language: str = "en",
+    snapshot_id: str = DEFAULT_SNAPSHOT,
+    revision: str | None = None,
+    max_scan: int = DEFAULT_MAX_SCAN,
+    min_chars: int = 200,
+    force: bool = False,
+) -> Path:
+    """Write a repeatable Wikipedia sample, or reuse a matching local one offline.
+
+    The first call streams at most ``max_scan`` rows and writes ``path`` plus
+    ``<path>.manifest``. Later calls check the whole file and the request
+    without a network or optional clients. The same request against the same
+    source revision writes identical JSONL bytes. This function never adds live
+    links; see :func:`enrich_wikipedia`.
+
+    Args:
+        path: One ``.jsonl`` file.
+        count: Exact number of articles.
+        seed: Reservoir-sampling seed.
+        language: Wikipedia language code.
+        snapshot_id: Dated Wikimedia dump, for example ``"20231101"``.
+        revision: Dataset branch, tag or commit. ``None`` uses the current
+            default on download and accepts any recorded revision on reuse.
+        max_scan: Maximum streamed rows to inspect.
+        min_chars: Skip articles shorter than this character count.
+        force: Download again and replace existing files once the new sample is
+            complete. A failed download keeps the existing files.
+
+    Returns:
+        The path of the validated JSONL file.
+
+    Raises:
+        SnapshotError: If local files are damaged or match a different request.
+        HuggingFaceDownloadError: If the download is interrupted or too small.
+    """
+    target = require_jsonl_path(path)
+    for name, value in (
+        ("count", count),
+        ("seed", seed),
+        ("max_scan", max_scan),
+        ("min_chars", min_chars),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be an integer, got {value!r}")
+    RandomSampler(count=count, seed=seed, max_scan=max_scan, min_chars=min_chars)
+    if count > max_scan:
+        raise ValueError(f"count ({count}) cannot exceed max_scan ({max_scan})")
+    if revision is not None and not revision.strip():
+        raise ValueError("revision must be a branch, tag or commit, or None")
+    client = HuggingFaceWikipediaClient(
+        language=language, snapshot=snapshot_id, seed=seed, max_scan=max_scan
+    )
+
+    request = {
+        "dataset": DEFAULT_DATASET,
+        "snapshot_id": snapshot_id,
+        "language": client.language,
+        "revision": revision,
+        "count": count,
+        "seed": seed,
+        "max_scan": max_scan,
+        "min_chars": min_chars,
+    }
+    if not force and (target.exists() or manifest_path(target).exists()):
+        validate(target, request)
+        logger.info("Reusing validated snapshot %s", target)
+        return target
+
+    client.revision = _resolve_revision(revision)
+    records, counts = client._sample(count, min_chars, set())
+    for record in records:
+        # The download time belongs in the manifest, so equal samples have equal bytes.
+        del record["downloaded_at"]
+    publish(
+        target,
+        records,
+        {
+            "request": request,
+            "source": {
+                "dataset": DEFAULT_DATASET,
+                "config": client.config,
+                "split": "train",
+                "revision": client.revision,
+            },
+            "sampling": {
+                "method": "reservoir",
+                "seed": seed,
+                "filter": {
+                    "min_chars": min_chars,
+                    "require": ["id", "title", "text"],
+                    "strip_whitespace": True,
+                    "duplicate_ids": "keep first",
+                },
+            },
+            "counts": {**counts, "written": len(records)},
+            "language": client.language,
+            "attribution": {
+                "creator": "Wikipedia contributors",
+                "license": DATASET_LICENSE,
+                "url": DATASET_URL,
+            },
+            "downloaded_at": _utc_now(),
+        },
+    )
+    logger.info("Wrote %d Wikipedia articles to %s", len(records), target)
+    return target
+
+
 def download_wikipedia(
     path: str | Path,
     sampler: Sampler | None = None,
@@ -331,7 +481,7 @@ def download_wikipedia(
     needs, so irrelevant options can't be passed silently.
 
     Args:
-        path: Output JSONL file path.
+        path: One output ``.jsonl`` file.
         sampler: How to sample articles.  Defaults to ``RandomSampler()``.
         language: Wikipedia language code (e.g., ``"en"``).
         snapshot: HuggingFace dataset snapshot (used by ``RandomSampler`` and
@@ -344,7 +494,11 @@ def download_wikipedia(
     Raises:
         TypeError: If ``sampler`` is not a ``RandomSampler``, ``SpecificSampler``,
             or ``DegreeSampler``.
+        ValueError: If ``path`` is not one ``.jsonl`` file.
+        WikipediaAPIError: If a live request is interrupted.  An existing
+            output file is left unchanged.
     """
+    path = require_jsonl_path(path)
     if sampler is None:
         sampler = RandomSampler()
     if isinstance(sampler, RandomSampler):
@@ -379,7 +533,6 @@ def _download_random(
 ) -> int:
     """Reservoir-sample random articles from HuggingFace (original behaviour)."""
     output = Path(path)
-    output.parent.mkdir(parents=True, exist_ok=True)
     existing_ids = _existing_ids(output) if append and output.exists() else set()
 
     client = HuggingFaceWikipediaClient(
@@ -405,18 +558,9 @@ def _download_random(
             "Increase --max-scan or use a different --seed."
         )
 
-    mode = "a" if append else "w"
-    with output.open(mode, encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    _write_jsonl(output, records, append=append)
 
     logger.info("Wrote %d Wikipedia articles to %s", len(records), output)
-
-    # PyArrow streaming threads from HuggingFace ``datasets`` can keep the
-    # process alive after the download loop exits.  Schedule a graceful
-    # SIGALRM that force-exits after a short grace period so scripts and
-    # notebooks terminate cleanly.
-    _schedule_watchdog()
 
     return len(records)
 
@@ -434,39 +578,56 @@ def _parse_wiki_url(url: str) -> tuple[str, str] | None:
     return lang, title
 
 
+def _query_api(params: dict[str, Any], language: str, subject: str) -> dict[str, Any]:
+    """Run one MediaWiki query, raising when the response is not a usable result."""
+    try:
+        import requests
+    except ImportError as exc:
+        raise ImportError(
+            "Live Wikipedia requests need requests. Install with: uv sync --extra scraper"
+        ) from exc
+
+    headers = {"User-Agent": "KGLab/0.2 (https://github.com/user/kglab; research KG construction)"}
+    try:
+        resp = requests.get(
+            f"https://{language}.wikipedia.org/w/api.php",
+            params={"action": "query", "format": "json", **params},
+            timeout=30,
+            headers=headers,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        raise WikipediaAPIError(f"Wikipedia request failed for {subject}: {exc}") from exc
+
+    # MediaWiki reports many failures in the body of an HTTP 200 response.
+    if not isinstance(data, dict) or "error" in data:
+        detail = data.get("error") if isinstance(data, dict) else "unexpected response"
+        raise WikipediaAPIError(f"Wikipedia request failed for {subject}: {detail}")
+    return data
+
+
 def _fetch_article_text(title: str, language: str = "en") -> dict[str, Any] | None:
     """Fetch article text + metadata from the Wikipedia API.
 
     Uses ``action=query&prop=extracts|info&exintro=0&explaintext``.
-    Returns a dict with ``page_id``, ``title``, ``text``, ``url`` or ``None``.
+    Returns a dict with ``page_id``, ``title``, ``text``, ``url``, or ``None``
+    when the article does not exist.  Raises ``WikipediaAPIError`` on failure.
     """
-    import requests
-
-    api_url = f"https://{language}.wikipedia.org/w/api.php"
-    params: dict[str, Any] = {
-        "action": "query",
-        "prop": "extracts|info",
-        "titles": title,
-        "explaintext": 1,
-        "exintro": 0,
-        "inprop": "url",
-        "format": "json",
-    }
-    headers = {"User-Agent": "KGLab/0.2 (https://github.com/user/kglab; research KG construction)"}
-
-    try:
-        resp = requests.get(api_url, params=params, timeout=30, headers=headers)
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:
-        logger.warning("API error fetching article '%s': %s", title, exc)
-        return None
-
+    data = _query_api(
+        {
+            "prop": "extracts|info",
+            "titles": title,
+            "explaintext": 1,
+            "exintro": 0,
+            "inprop": "url",
+        },
+        language,
+        f"article '{title}'",
+    )
     pages = data.get("query", {}).get("pages", {})
-    if not pages:
-        return None
-    page = next(iter(pages.values()))
-    if "missing" in page:
+    page = next(iter(pages.values()), None)
+    if page is None or "missing" in page or "invalid" in page:
         logger.warning("Article not found: %s", title)
         return None
 
@@ -499,10 +660,10 @@ def _download_specific(
         raise ValueError("No URLs provided (empty list or file).")
 
     output = Path(path)
-    output.parent.mkdir(parents=True, exist_ok=True)
     existing_ids = _existing_ids(output) if append and output.exists() else set()
 
     records: list[dict[str, Any]] = []
+    duplicates = 0
     for url in url_list:
         parsed = _parse_wiki_url(url)
         if not parsed:
@@ -521,6 +682,7 @@ def _download_specific(
         record_id = f"wikipedia:{url_lang}:{page_id}"
         if record_id in existing_ids:
             logger.info("Skipping duplicate: %s", record_id)
+            duplicates += 1
             continue
 
         existing_ids.add(record_id)
@@ -542,10 +704,12 @@ def _download_specific(
             }
         )
 
-    mode = "a" if append else "w"
-    with output.open(mode, encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    if not records and not duplicates:
+        raise WikipediaAPIError(
+            f"none of the {len(url_list)} requested URLs returned an article; "
+            f"{output} was not changed"
+        )
+    _write_jsonl(output, records, append=append)
 
     logger.info("Wrote %d specific Wikipedia articles to %s", len(records), output)
     return len(records)
@@ -580,7 +744,6 @@ def _download_degree_targeted(
     max_articles = sampler.max_articles or count * 5
 
     output = Path(path)
-    output.parent.mkdir(parents=True, exist_ok=True)
 
     # Phase 1: seed with random articles
     seed_count = max(count // 2, 2)
@@ -608,7 +771,7 @@ def _download_degree_targeted(
         """Compute average degree (edges within the set / article count)."""
         edges = 0
         for r in records:
-            linked = r.get("_linked_titles", [])
+            linked = r.get("_linked_titles") or []
             edges += sum(1 for t in linked if t in title_to_id)
         return edges / len(records) if records else 0.0
 
@@ -619,7 +782,7 @@ def _download_degree_targeted(
         # Find candidate titles linked from current set but not yet downloaded
         candidate_scores: dict[str, int] = {}
         for r in records:
-            for title in r.get("_linked_titles", []):
+            for title in r.get("_linked_titles") or []:
                 if title not in title_to_id and not _is_excluded(title, excluded):
                     candidate_scores[title] = candidate_scores.get(title, 0) + 1
 
@@ -688,12 +851,10 @@ def _download_degree_targeted(
     # Convert internal linked-titles to canonical "links" field
     for r in records:
         titles = r.pop("_linked_titles", None)
-        if titles:
+        if titles is not None:
             r["links"] = [_title_to_url(t, language=language) for t in titles]
 
-    with output.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    _write_jsonl(output, records)
 
     logger.info(
         "Wrote %d degree-targeted articles to %s (avg degree %.2f)",
@@ -709,45 +870,32 @@ def _download_degree_targeted(
 # ═══════════════════════════════════════════════════════════════
 
 
-def _fetch_outgoing_links(page_id: str, language: str = "en") -> list[str]:
-    """Fetch all outgoing wiki-link page titles for a Wikipedia page."""
-    import requests
+def _fetch_outgoing_links(page_id: str, language: str = "en") -> list[str] | None:
+    """Fetch all outgoing wiki-link page titles for a Wikipedia page.
 
-    api_url = f"https://{language}.wikipedia.org/w/api.php"
+    An empty list means the page has no links.  ``None`` means the page no
+    longer exists.  Interrupted pagination raises ``WikipediaAPIError`` instead
+    of returning a partial list.
+    """
     titles: list[str] = []
-    params: dict[str, Any] = {
-        "action": "query",
-        "prop": "links",
-        "pageids": page_id,
-        "pllimit": "max",
-        "format": "json",
-    }
-    headers = {"User-Agent": "KGLab/0.2 (https://github.com/user/kglab; research KG construction)"}
+    params: dict[str, Any] = {"prop": "links", "pageids": page_id, "pllimit": "max"}
+    subject = f"links of page {page_id}"
 
     while True:
-        try:
-            resp = requests.get(api_url, params=params, timeout=30, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception as exc:
-            logger.warning("API error for page %s: %s", page_id, exc)
-            break
+        data = _query_api(params, language, subject)
+        page = data.get("query", {}).get("pages", {}).get(str(page_id))
+        if page is None:
+            raise WikipediaAPIError(f"Wikipedia returned no result for {subject}")
+        if "missing" in page or "invalid" in page:
+            return None
+        titles.extend(link["title"] for link in page.get("links", []) if link.get("title"))
 
-        pages = data.get("query", {}).get("pages", {})
-        page_data = pages.get(str(page_id), pages.get(page_id, {}))
-        links = page_data.get("links", [])
-        for link in links:
-            title = link.get("title", "")
-            if title:
-                titles.append(title)
-
-        cont = data.get("continue", {})
-        if "plcontinue" in cont:
-            params["plcontinue"] = cont["plcontinue"]
-        else:
-            break
-
-    return titles
+        following = data.get("continue")
+        if not following:
+            return titles
+        if all(params.get(key) == value for key, value in following.items()):
+            raise WikipediaAPIError(f"Wikipedia repeated a page of results for {subject}")
+        params.update(following)
 
 
 def _title_to_url(title: str, language: str = "en") -> str:
@@ -769,8 +917,9 @@ def enrich_wikipedia(
     queries the Wikipedia API for outgoing links, and writes enriched
     records with a ``links`` field containing full Wikipedia URLs.
 
-    By default, skips enrichment if records already contain a ``links``
-    field.  Set ``force=True`` to always re-fetch.
+    By default, only fetches records without a ``links`` field.  An empty list
+    is a completed fetch of a page with no links.  Set ``force=True`` to
+    re-fetch every record.
 
     Args:
         input_path: Path to existing KGLab Wikipedia JSONL.
@@ -781,6 +930,10 @@ def enrich_wikipedia(
 
     Returns:
         Number of records enriched with links (0 if cached).
+
+    Raises:
+        WikipediaAPIError: If any record could not be fetched.  Completed
+            records are saved first and the others keep their previous state.
     """
     try:
         from tqdm import tqdm
@@ -789,33 +942,27 @@ def enrich_wikipedia(
         def tqdm(x, **kw):
             return x  # type: ignore[assignment]
 
-    inp = Path(input_path)
-    out = Path(output_path) if output_path else inp
+    inp = require_jsonl_path(input_path)
+    out = require_jsonl_path(output_path) if output_path else inp
 
-    # Read all records
-    records: list[dict[str, Any]] = []
-    with inp.open(encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                records.append(json.loads(line))
-
+    records = list(iter_rows(inp))
     if not records:
         logger.warning("No records found in %s", inp)
         return 0
 
-    # Cache check: skip if records already have links (unless forced)
-    if not force and _records_have_links(records):
+    pending = [r for r in records if force or not isinstance(r.get("links"), list)]
+    if not pending:
         logger.info(
-            "Skipping enrichment — %d/%d records already have links (use force=True to re-enrich)",
-            sum(1 for r in records if r.get("links")),
+            "Skipping enrichment — all %d records already have links (use force=True to re-enrich)",
             len(records),
         )
         return 0
 
-    logger.info("Enriching %d records with Wikipedia outgoing links...", len(records))
+    logger.info("Enriching %d records with Wikipedia outgoing links...", len(pending))
 
     enriched_count = 0
-    for record in tqdm(records, desc="Fetching links"):
+    failures: list[WikipediaAPIError] = []
+    for record in tqdm(pending, desc="Fetching links"):
         page_id = record.get("page_id")
         if not page_id:
             logger.warning("Skipping record %s — no page_id", record.get("id", "?"))
@@ -823,18 +970,25 @@ def enrich_wikipedia(
 
         try:
             titles = _fetch_outgoing_links(page_id, language=language)
-            urls = [_title_to_url(t, language=language) for t in titles]
-            record["links"] = urls
-            enriched_count += 1
-        except Exception as exc:
-            logger.warning("Failed to fetch links for page %s: %s", page_id, exc)
+        except WikipediaAPIError as exc:
+            logger.warning("%s", exc)
+            failures.append(exc)
+        else:
+            if titles is None:
+                logger.warning("Page %s no longer exists; its links are unknown", page_id)
+            else:
+                record["links"] = [_title_to_url(t, language=language) for t in titles]
+                enriched_count += 1
 
         time.sleep(delay)
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8") as f:
-        for record in records:
-            f.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    if enriched_count or out != inp:
+        _write_jsonl(out, records)
+    if failures:
+        raise WikipediaAPIError(
+            f"link enrichment incomplete: {len(failures)} of {len(pending)} records failed, "
+            f"{enriched_count} saved to {out}. First error: {failures[0]}"
+        ) from failures[0]
 
     logger.info(
         "Wrote %d enriched records to %s (%d with links)",
@@ -851,47 +1005,23 @@ def enrich_wikipedia(
 
 
 def _existing_ids(path: Path) -> set[str]:
-    ids: set[str] = set()
-    with path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"invalid JSONL at {path}:{line_number}") from exc
-            if value.get("id"):
-                ids.add(str(value["id"]))
-    return ids
+    return {str(row["id"]) for row in iter_rows(path) if row.get("id")}
 
 
-def _records_have_links(records: list[dict[str, Any]]) -> bool:
-    """Return ``True`` if all records already have a non-empty ``links`` field."""
-    if not records:
-        return False
-    return all(r.get("links") for r in records)
+def _write_jsonl(path: Path, records: list[dict[str, Any]], append: bool = False) -> None:
+    """Atomically write *records*, after the existing rows when appending."""
+    existing = path.read_bytes() if append and path.exists() else b""
+    if existing and not existing.endswith(b"\n"):
+        existing += b"\n"
+    write_atomic(path, existing + encode_rows(records))
 
 
-def _close_dataset(dataset: Any) -> None:
-    """Shut down background workers of a streaming Hugging Face dataset."""
-    for attr in ("_ex_iterable", "_iterable"):
-        it = getattr(dataset, attr, None)
-        if it is not None:
-            for method in ("close", "cancel", "shutdown"):
-                closer = getattr(it, method, None)
-                if callable(closer):
-                    with contextlib.suppress(Exception):
-                        closer()
-            with contextlib.suppress(Exception):
-                setattr(dataset, attr, None)
-
-    for method in ("cleanup_cache_files", "close", "_cleanup"):
-        closer = getattr(dataset, method, None)
-        if callable(closer):
-            with contextlib.suppress(Exception):
-                closer()
-
-    gc.collect()
+def _close(resource: Any) -> None:
+    """Close a stream or dataset handle if it has one, without masking errors."""
+    closer = getattr(resource, "close", None)
+    if callable(closer):
+        with contextlib.suppress(Exception):
+            closer()
 
 
 def _article_url(language: str, title: str) -> str:
@@ -908,24 +1038,11 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _schedule_watchdog(seconds: int = 5) -> None:
-    """Force-exit the process after *seconds* if PyArrow threads keep it alive.
-
-    HuggingFace ``datasets`` streaming spawns background threads that can
-    prevent clean Python shutdown.  This watchdog gives them a grace period
-    to finish, then calls ``os._exit(0)`` to terminate immediately.
-    """
-
-    def _force_exit(_signum: int, _frame: Any) -> None:
-        os._exit(0)
-
-    signal.signal(signal.SIGALRM, _force_exit)
-    signal.alarm(seconds)
-
-
 __all__ = [
     "HuggingFaceDownloadError",
     "HuggingFaceWikipediaClient",
+    "WikipediaAPIError",
     "download_wikipedia",
     "enrich_wikipedia",
+    "snapshot",
 ]
