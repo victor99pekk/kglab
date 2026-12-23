@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import spacy
 
 from kglab._shared import Document
 from kglab._shared.types import PreprocessResult
@@ -154,6 +155,7 @@ def test_resolution_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 def test_extraction_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(Data, "download", lambda *a, **k: None)
+    monkeypatch.setattr("spacy.load", lambda name: spacy.blank("en"))
     gold = tmp_path / "gold.jsonl"
     gold.write_text(
         json.dumps(
