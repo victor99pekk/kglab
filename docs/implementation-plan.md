@@ -265,7 +265,7 @@ Wave 1 · medium · 1–1.5 days
 
 **Needs** A02, B02.
 
-**Own** `kglab/kg_build/extract/local.py`, `kglab/kg_build/extract/entity/`, `kglab/kg_build/extract/relation/`, `tests/test_local_extraction.py`, `tests/test_extract.py`.
+**Own** `kglab/kg_build/extract/local.py`, `kglab/kg_build/extract/entity/`, `kglab/kg_build/extract/relation/`, `tests/test_local_extraction.py`, `tests/test_extract.py`, `tests/test_benchmarks.py` for the missing spaCy model regression only.
 
 - Implement a small documented English reference extractor with explicit positive `works_at` and `founded` patterns, typed PERSON/ORG occurrences and exact evidence spans. Do not guess an employment relation from co-occurrence or from the first ontology type match. Abstain on negation and unsupported syntax. Correct the existing English heuristic or quarantine it under an explicit experimental name with a safe default.
 - Implement `compose(entities, relations)` as an adapter. Entity callback receives document and chunk. Relation callback receives document, chunk and the produced mentions. Both paths yield the common records. Leave model-specific clients optional and injected. Missing requested spaCy model must raise a useful error rather than use blank English.
