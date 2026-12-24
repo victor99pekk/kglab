@@ -2,7 +2,7 @@
 
 ``extract`` runs three kinds of stage, each a plain callable::
 
-    transform(document) -> Document          # may change language and metadata only
+    transform(document) -> Document          # preserve ID, text, source and input URL
     chunker(document) -> iterable of Chunk
     extractor(document, chunk) -> (mentions, candidates)
 
@@ -238,6 +238,7 @@ def rejection_reason(
 
 def _transform(document: Document, transforms: Iterable[Transform]) -> Document:
     kept = document.doc_id, document.content, document.source
+    original_url = document.metadata.get("url")
     for transform in transforms:
         document = transform(document)
         if not isinstance(document, Document):
@@ -249,6 +250,10 @@ def _transform(document: Document, transforms: Iterable[Transform]) -> Document:
                 f"{_name(transform)} changed the ID, text or source of document {kept[0]!r}. "
                 "Offsets must refer to the original, so change the documents before extraction"
             )
+        if original_url is not None and (
+            not isinstance(document.metadata, dict) or document.metadata.get("url") != original_url
+        ):
+            raise ValueError(f"{_name(transform)} changed the source URL of document {kept[0]!r}")
     return document
 
 

@@ -535,3 +535,16 @@ def test_missing_truncated_and_foreign_files_are_rejected(tmp_path, frozen):
 def test_result_is_a_plain_validated_extraction(frozen):
     assert type(frozen) is Extraction
     assert to_record(frozen)["input_digest"] == input_digest(datasets.tiny().documents)
+
+
+@pytest.mark.parametrize("new_metadata", [{}, {"url": "https://example.test/changed"}])
+def test_transform_cannot_discard_the_input_url(tiny, new_metadata):
+    doc = replace(tiny[0], metadata={"url": "https://example.test/original"})
+
+    def rewrite(item):
+        item.metadata = new_metadata
+        return item
+
+    with pytest.raises(ValueError, match="changed the source URL"):
+        extract([doc], transforms=(rewrite,), chunker=sentences, extractor=rules)
+    assert doc.metadata["url"] == "https://example.test/original"
