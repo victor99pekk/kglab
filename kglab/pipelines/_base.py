@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
-import json
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kglab._shared import Document
+from kglab._shared.records import input_digest
 from kglab._shared.run_manifest import RunManifest
 from kglab._shared.stage_config import ExportConfig
+from kglab._shared.types import PreprocessResult
 
 if TYPE_CHECKING:
     from kglab.kg_export.graph_store import GraphStore
@@ -47,6 +47,7 @@ class Pipeline(ABC):
         self.input_paths: list[Path] = [Path(p) for p in input_paths] if input_paths else []
         self.output_dir: Path = Path(output_dir) if output_dir else Path(".")
         self._config = kwargs
+        self._input_digest: str | None = None
         self._start_time: float | None = None
         self._graph_store: GraphStore | None = None
 
@@ -63,7 +64,7 @@ class Pipeline(ABC):
     # ── Abstract stages (must implement) ────────────────────────
 
     @abstractmethod
-    def preprocess(self) -> list[Document]:
+    def preprocess(self) -> list[Document] | PreprocessResult:
         """Raw files → clean, deduplicated chunks.
 
         May also return a ``PreprocessResult`` if extraction was performed
@@ -98,7 +99,14 @@ class Pipeline(ABC):
             print("[export] no in-memory graph (stored in the backend) — skipping file export")
             return
 
-        for fmt in cfg.formats:
+        unsupported = set(cfg.formats) - {"json", "graphml", "neo4j"}
+        if unsupported:
+            raise ValueError(f"Unknown export formats: {sorted(unsupported)}")
+        # A requested upload must always read this run's data.
+        formats = list(dict.fromkeys(cfg.formats))
+        if "neo4j" in formats:
+            formats = ["json", *(f for f in formats if f != "json")]
+        for fmt in formats:
             if fmt == "json":
                 exporter.to_json(
                     kg["graph"],
@@ -125,14 +133,14 @@ class Pipeline(ABC):
 
         Args:
             backend: Which graph DB to use. Currently only ``"neo4j"`` is supported.
-            clear: If True, wipe the database before uploading.
+            clear: Leave False. A database reset requires the separate clear_database operation.
             **kwargs: Forwarded to the backend constructor (e.g. ``uri``, ``user``,
                 ``password`` for Neo4j; defaults to ``NEO4J_URI`` / ``NEO4J_USER`` /
                 ``NEO4J_PASSWORD`` env vars).
 
         Example::
 
-            pipe.upload_to_graph_db(backend="neo4j", clear=True)
+            pipe.upload_to_graph_db(backend="neo4j")
         """
         from kglab.kg_export import exporter
 
@@ -196,6 +204,7 @@ class Pipeline(ABC):
             input_paths=[str(p) for p in self.input_paths],
             output_dir=str(self.output_dir),
             run_index=run_index,
+            input_digest=self._input_digest,
             run_duration_seconds=duration,
             results=results_summary,
         )
@@ -206,18 +215,8 @@ class Pipeline(ABC):
         entities = kg_result.get("entities", [])
         triples = kg_result.get("triples", [])
 
-        node_count = graph.number_of_nodes() if hasattr(graph, "number_of_nodes") else 0
-        edge_count = graph.number_of_edges() if hasattr(graph, "number_of_edges") else 0
-
-        # Try to read overall_score from metrics.json if it was already written
-        overall_score = None
-        metrics_path = self.output_dir / "metrics.json"
-        if metrics_path.exists():
-            try:
-                metrics = json.loads(metrics_path.read_text())
-                overall_score = metrics.get("overall_score")
-            except (json.JSONDecodeError, OSError):
-                pass
+        node_count = graph.number_of_nodes() if graph is not None else 0
+        edge_count = graph.number_of_edges() if graph is not None else 0
 
         results_summary: dict[str, Any] = {
             "nodes": node_count,
@@ -225,57 +224,15 @@ class Pipeline(ABC):
             "entities": len(entities),
             "triples": len(triples),
         }
-        if overall_score is not None:
-            results_summary["overall_score"] = overall_score
 
         manifest = self._build_run_manifest(results_summary)
         manifest.dump_yaml(self.output_dir / "run_manifest.yaml")
-
-    # ── Pipeline hash (caching) ─────────────────────────────────
-
-    def _pipeline_hash(self) -> str:
-        """Content hash of inputs + config — cache key for the full pipeline.
-
-        Hashes input file sizes, modification times, and the pipeline
-        ``_config`` dict so any change invalidates the cache.
-        """
-        h = hashlib.sha256()
-        for p in sorted(self.input_paths):
-            h.update(str(p).encode())
-            if p.is_file():
-                stat = p.stat()
-                h.update(f"{stat.st_size}:{stat.st_mtime}".encode())
-            elif p.is_dir():
-                for f in sorted(p.rglob("*")):
-                    if f.is_file():
-                        h.update(str(f).encode())
-                        s = f.stat()
-                        h.update(f"{s.st_size}:{s.st_mtime}".encode())
-        h.update(json.dumps(self._config, sort_keys=True, default=str).encode())
-        return h.hexdigest()[:16]
-
-    @property
-    def _cache_root(self) -> Path:
-        return self.output_dir / ".pipeline_cache" / self._pipeline_hash()
-
-    def _read_cache(self, key: str) -> Any | None:
-        """Read a cached stage result, or None if missing."""
-        path = self._cache_root / f"{key}.json"
-        if path.exists():
-            with open(path) as f:
-                return json.load(f)
-        return None
-
-    def _write_cache(self, key: str, data: Any) -> None:
-        """Write a stage result to the cache."""
-        self._cache_root.mkdir(parents=True, exist_ok=True)
-        path = self._cache_root / f"{key}.json"
-        path.write_text(json.dumps(data, indent=2, default=str))
 
     def execute(
         self,
         input_paths: list[str | Path] | None = None,
         output_dir: str | Path | None = None,
+        *,
         export_config: ExportConfig | None = None,
         cache: bool = False,
         force: bool = False,
@@ -287,55 +244,37 @@ class Pipeline(ABC):
         ``BenchmarkRunner``, which evaluates automatically).
 
         Args:
-            input_paths: Data files or directories.  Replaces any previously
-                set value on the instance.  Required if not set at construction.
-            output_dir: Where results are written.  Created if it doesn't exist.
+            input_paths: Data files or directories for this call only.
+            output_dir: Where results are written. Created as needed.
             export_config: Export configuration (optional).
-            cache: If True, skip the entire pipeline when
-                ``knowledge_graph.json`` and ``metrics.json`` already
-                exist for the current input hash.  Pass ``force=True``
-                to re-run regardless.
-            force: Ignore cache and re-run all stages.
-
-        Returns:
-            The built KG dict (``graph``, ``entities``, ``triples``).
+            cache, force: Accepted for compatibility. Always runs all stages.
+                Use the local recipe's extraction checkpoints for explicit reuse.
         """
-        if input_paths is not None:
-            self.input_paths = [Path(p) for p in input_paths]
-        if output_dir is not None:
-            self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        print(f"=== {self.__class__.__name__} ===")
-        print(f"Input:  {self.input_paths}")
-        print(f"Output: {self.output_dir}")
+        original = self.input_paths
+        self._graph_store = None
+        self._input_digest = None
         self._start_time = time.monotonic()
-
-        if cache and not force:
-            kg_path = self.output_dir / "knowledge_graph.json"
-            metrics_path = self.output_dir / "metrics.json"
-            if kg_path.exists() and metrics_path.exists():
-                cache_key = self._pipeline_hash()
-                hash_file = self._cache_root / "hash.txt"
-                cached_hash = hash_file.read_text().strip() if hash_file.exists() else ""
-                if cached_hash == cache_key:
-                    print(
-                        f"[cache] Pipeline output is fresh "
-                        f"(hash={cache_key[:8]}…) — skipping.\n"
-                        f"        Pass force=True to re-run."
-                    )
-                    return {}
-
-        print()
-
-        chunks = self.preprocess()
-        kg = self.build_kg(chunks)
-
-        if cache:
-            self._cache_root.mkdir(parents=True, exist_ok=True)
-            (self._cache_root / "hash.txt").write_text(self._pipeline_hash())
-
-        self.export(kg, config=export_config)
-        self._write_run_manifest(kg)
-
-        print(f"\nDone — results in {self.output_dir}/")
-        return kg
+        try:
+            if input_paths is not None:
+                self.input_paths = [Path(p) for p in input_paths]
+            if output_dir is not None:
+                self.output_dir = Path(output_dir)
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            chunks = self.preprocess()
+            if self._input_digest is None:
+                docs = (
+                    (chunks.raw_docs or chunks.chunks)
+                    if isinstance(chunks, PreprocessResult)
+                    else chunks
+                )
+                self._input_digest = input_digest(docs)
+            kg = self.build_kg(chunks)
+            if not isinstance(kg, dict) or not {"graph", "entities", "triples"} <= kg.keys():
+                raise TypeError("build_kg must return a dict with graph, entities and triples")
+            self.export(kg, config=export_config)
+            self._write_run_manifest(kg)
+            return kg
+        finally:
+            self.input_paths = original
+            self._input_digest = None
+            self._start_time = None
