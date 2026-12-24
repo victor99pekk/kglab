@@ -41,7 +41,7 @@ class Semantic(Baseline):
       instead of ``string`` (token overlap).
     * Document relations: ``hyperlink`` + ``shared_references`` instead of just
       ``hyperlink``.
-    * Preprocessing: same as Baseline (semantic chunking, layered dedup, ftfy cleaning).
+    * Preprocessing: legacy semantic chunking, layered dedup and ftfy cleaning.
 
     All components run locally — no LLM API required.  The only additional
     dependency is ``en_core_web_lg`` (install with ``python -m spacy download
@@ -56,7 +56,7 @@ class Semantic(Baseline):
 
     def __init__(self, **kwargs: Any) -> None:
         # ── Only override configs the user hasn't explicitly passed ──
-        if "extraction" not in kwargs:
+        if kwargs.get("extraction") is None:
             kwargs["extraction"] = ExtractionConfig(
                 mode="composed",
                 entity_method="spacy",
@@ -67,7 +67,7 @@ class Semantic(Baseline):
                 ),
             )
 
-        if "resolution" not in kwargs:
+        if kwargs.get("resolution") is None:
             kwargs["resolution"] = ResolutionConfig(
                 method="embedding",
                 threshold=0.80,

@@ -1,34 +1,21 @@
-"""Baseline pipeline — standard, dependency-light defaults.
+"""Compatibility adapter for existing Baseline subclasses and file-based runs.
 
-from kglab.pipelines.baseline import Baseline
+With no custom stages, use the local recipe and keep its versioned snapshot in
+the legacy node-link graph. Explicit extraction, resolution, linking, ontology
+or preprocessing settings retain the legacy model-based stages. PreprocessResult
+can supply already extracted nodes and relations without a model.
 
-# Zero config (sensible defaults):
-pipe = Baseline(input_paths=["data/"], output_dir="output/")
-pipe.execute()
-
-# With preprocessing parameters (tune the fixed default architecture):
-pipe = Baseline(
-    input_paths=["data/"],
-    output_dir="output/",
-    chunk_target_tokens=300,
-)
-pipe.execute()
-
-# The only way to change the preprocessing architecture is to override
-# preprocess():
-class SentenceChunks(Baseline):
-    def preprocess(self):
-        from kglab.preprocess import chunk, clean, load
-        docs = clean.normalize(load.from_paths(self.input_paths))
-        return chunk.by_sentence(docs, target_tokens=200)
-
-pipe = SentenceChunks(input_paths=["data/"], output_dir="output/")
-pipe.execute()
+Only the in-memory builder supports existing_store. Legacy records without
+occurrence spans can be merged as a graph, but cannot be re-resolved. To use
+a different resolver, rebuild from source using Pipeline.local().
 """
 
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import asdict, replace
 from importlib import resources
+from inspect import signature
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +25,11 @@ from kglab._shared import (
     Document,
     Ontology,
     discover_pipeline_languages,
+    entity_id,
     filter_by_language,
 )
+from kglab._shared.identity import exact_digest
+from kglab._shared.records import Snapshot, from_record, input_digest, to_record
 from kglab._shared.stage_config import (
     BuildConfig,
     DocumentRelationConfig,
@@ -49,9 +39,13 @@ from kglab._shared.stage_config import (
     LinkingConfig,
     ResolutionConfig,
 )
+from kglab._shared.types import PreprocessResult
+from kglab.data.local import from_paths
+from kglab.graph import Graph
 from kglab.kg_build import build_kg_into, extract, resolve
+from kglab.kg_build.build.networkx import GraphBuilder
 from kglab.kg_build.build.sqlite import SQLiteGraphWriter
-from kglab.kg_build.build.writer import NetworkXGraphWriter
+from kglab.kg_build.extract.document_relation._helpers import make_chunk_entities
 from kglab.kg_export.graph_store import (
     GraphStore,
     Neo4jGraphStore,
@@ -61,6 +55,7 @@ from kglab.kg_export.graph_store import (
 )
 from kglab.kg_export.neo4j.builder import Neo4jGraphBuilder
 from kglab.pipelines._base import Pipeline
+from kglab.pipelines.local_pipeline import Pipeline as LocalPipeline
 
 _PREPROCESS_ROOT = Path(__file__).parents[1] / "preprocess"
 #: Languages fully supported by the default preprocessing stages
@@ -99,10 +94,107 @@ def _entity_chunk_membership_triples(
     ]
 
 
+def _projection(graph: nx.DiGraph) -> tuple[list[dict[str, Any]], list[tuple]]:
+    """One row per node and per citation, including earlier batches."""
+    entities = [{**data, "id": key} for key, data in graph.nodes(data=True)]
+    triples: list[tuple] = []
+    for subject, target, edge in graph.edges(data=True):
+        records = edge.get("relations") or [{"predicate": p} for p in edge.get("predicates", ())]
+        if not records:
+            raise ValueError("Missing legacy predicates. Rebuild the graph from source")
+        for record in records:
+            pred = record["predicate"]
+            if pred in {"PART_OF", "NEXT", "APPEARS_IN"}:
+                pred = pred.lower()
+            row: tuple = (
+                subject,
+                pred,
+                target,
+                record.get("evidence_sentence", ""),
+                record.get("source_chunk_id", ""),
+            )
+            if "description" in record or "confidenceScore" in record:
+                row += (record.get("description", ""),)
+            if "confidenceScore" in record:
+                row += (record["confidenceScore"],)
+            triples.append(row)
+    return entities, triples
+
+
+def _legacy_chunk(chunk: Document, previous: nx.DiGraph) -> Document:
+    """Disambiguate automatic chunk indices that restart in each source file."""
+    key = chunk.doc_id
+    index = chunk.metadata.get("chunk_index")
+    if (
+        key in previous
+        and index is not None
+        and key.endswith(f":chunk{index}")
+        and chunk.source
+        and previous.nodes[key].get("source") != chunk.source
+    ):
+        return replace(chunk, doc_id="chunk:" + exact_digest([key, chunk.source]))
+    return chunk
+
+
+def _merge(previous: nx.DiGraph, incoming: nx.DiGraph) -> nx.DiGraph:
+    """Union historical projections without editing the caller's nested attributes."""
+    graph = deepcopy(previous)
+    graph.graph.pop("snapshot", None)
+    for key, data in incoming.nodes(data=True):
+        if key in graph:
+            old = graph.nodes[key]
+            if old.get("type") != data.get("type"):
+                raise ValueError(f"Conflicting node types for {key!r}")
+            if data.get("type") == "Chunk" and any(
+                data.get(field) != old.get(field) for field in ("text", "source")
+            ):
+                raise ValueError(
+                    f"Conflicting text or source for chunk {key!r}. Supply unique chunk IDs"
+                )
+            for field in ("aliases", "source_chunk_ids"):
+                if old.get(field):
+                    data[field] = list(dict.fromkeys([*old[field], *data.get(field, ())]))
+        graph.add_node(key, **data)
+    for left, right, data in incoming.edges(data=True):
+        if graph.has_edge(left, right):
+            edge = graph.edges[left, right]
+            for field in ("predicates", "source_texts", "source_chunk_ids"):
+                data[field] = list(dict.fromkeys([*edge.get(field, ()), *data.get(field, ())]))
+            data["weight"] = len(data["predicates"])
+            records = edge.get("relations") or [{"predicate": p} for p in edge["predicates"]]
+            seen = {exact_digest(row) for row in records}
+            for record in data["relations"]:
+                key = exact_digest(record)
+                if key not in seen:
+                    seen.add(key)
+                    records.append(record)
+            data["relations"] = records
+        graph.add_edge(left, right, **data)
+    return graph
+
+
+def _saved_snapshot(store: GraphStore, view: nx.DiGraph) -> Snapshot | None:
+    """Read the store's checked snapshot, or verify an older node-link projection."""
+    snapshot = getattr(store, "snapshot", None)
+    if isinstance(snapshot, Snapshot):
+        return snapshot
+    if "snapshot" not in view.graph:
+        return None
+    snapshot = from_record(Snapshot, view.graph["snapshot"])
+    assert isinstance(snapshot, Snapshot)
+    expected = Graph(snapshot).to_networkx()
+    # NetworkX may consume the id attribute as the node key on JSON load.
+    if expected.adj != view.adj or any(
+        {"id": key, **attrs} != expected.nodes[key] for key, attrs in view.nodes(data=True)
+    ):
+        raise ValueError("Legacy graph disagrees with its snapshot. Rebuild from source")
+    return snapshot
+
+
 class Baseline(Pipeline):
     """Standard pipeline with configurable extraction, resolution, and build methods.
 
-    Preprocessing is a concrete ``preprocess()`` method with a fixed
+    Legacy preprocessing is a concrete ``preprocess()`` method with a fixed
     architecture (semantic chunking, layered dedup, ftfy cleaning).  Tune its
     *parameters* with keyword arguments (``chunk_target_tokens``,
     ``quality_min_chars``, ...).  The architecture itself is not configurable —
@@ -167,21 +259,41 @@ class Baseline(Pipeline):
         self.chunk_dedup_threshold = chunk_dedup_threshold
         self._raw_docs: list[Document] = []
 
-        # Include the parameters in the pipeline cache key, plus the class
-        # name (two subclasses with the same parameters but different
-        # architectures must not share a cache entry).
-        self._config["preprocess_summary"] = self.preprocess_summary
-        self._config["pipeline_class"] = self.__class__.__name__
-
+        if type(self) is Baseline:
+            unknown = self._config.keys() - {"ontology_path", "evaluation"}
+            if unknown:
+                raise TypeError(f"Unknown Baseline options: {sorted(unknown)}")
         self.extraction = extraction
         self.resolution = resolution
         self.build = build
         self.linking = linking
         self.eval_config = eval_
+        if build and build.graphml:
+            export = export or ExportConfig()
+            export = replace(export, formats=list(dict.fromkeys([*export.formats, "graphml"])))
         self.export_config = export
         self.graph_store_backend = graph_store_backend
         self.graph_store_options = graph_store_options or {}
         self._target_store = graph_store
+        self._existing_store: GraphStore | None = None
+        self._run_recipe: LocalPipeline | None = None
+
+    @property
+    def local_recipe(self) -> LocalPipeline | None:
+        """Recipe used for plain documents, or None for configured legacy stages.
+
+        Stage benchmarks can inspect the same callables that build_kg executes.
+        Custom preprocessing may instead return pre-extracted records.
+        """
+        if (
+            any(getattr(self, name) != default for name, default in _PREPROCESS_DEFAULTS.items())
+            or self.extraction
+            or self.resolution
+            or self.linking
+            or self._config.get("ontology_path")
+        ):
+            return None
+        return _DEFAULT_RECIPE
 
     @property
     def preprocess_summary(self) -> dict[str, Any]:
@@ -239,16 +351,15 @@ class Baseline(Pipeline):
     # ── Stage methods ──────────────────────────────────────────
 
     def preprocess(self) -> list[Document]:
-        """Raw files → clean, deduplicated chunks.
+        """Load original documents for the local recipe or run configured legacy stages."""
+        self.free_raw_docs()
+        if self.local_recipe is not None:
+            return list(from_paths(self.input_paths).documents)
 
-        Tune parameters via constructor kwargs (``chunk_target_tokens``,
-        ``quality_min_chars``, ...).  The architecture (semantic chunking,
-        layered dedup, ftfy cleaning) is fixed — override this method in a
-        subclass to change it.
-        """
         from kglab.preprocess import chunk, clean, dedup, link, load, quality
 
         docs = load.from_paths(self.input_paths)
+        self._input_digest = input_digest(docs)
 
         # Language gate — skip documents the pipeline's stages can't process.
         kept, skipped = filter_by_language(docs, self.supported_languages)
@@ -293,55 +404,122 @@ class Baseline(Pipeline):
         )
 
         print(f"[preprocess] {len(docs)} documents → {len(chunks)} chunks")
-        return chunks
+        return list(chunks)
 
     def build_kg(
         self,
-        chunks: list[Document] | Any,
+        chunks: list[Document] | PreprocessResult,
         *,
         existing_store: GraphStore | None = None,
         graph_store: GraphStore | None = None,
     ) -> dict[str, Any]:
-        """Build the knowledge graph from chunks or a PreprocessResult.
+        """Build a full legacy projection, independently of any earlier call."""
+        self._graph_store = None
+        raw_docs = self.raw_docs
+        self.free_raw_docs()
+        previous = existing_store if existing_store is not None else self._existing_store
+        target = graph_store if graph_store is not None else self._target_store
+        method = (self.build or BuildConfig()).method
+        backend = self.graph_store_backend
+        if backend in (None, "auto"):
+            backend = "neo4j" if isinstance(target, Neo4jGraphStore) else method
+        if method not in {"networkx", "sqlite"}:
+            raise ValueError(f"Unknown build method {method!r}")
+        if backend not in {"networkx", "json", "graphml", "sqlite", "neo4j"}:
+            raise ValueError(f"Unknown graph_store_backend {backend!r}")
+        if target is not None and (backend != "neo4j" or not isinstance(target, Neo4jGraphStore)):
+            raise ValueError(
+                "Only a Neo4jGraphStore can be a write target. Use existing_store to append"
+            )
+        if backend != "neo4j" and self.graph_store_options:
+            raise ValueError("graph_store_options are only supported by the Neo4j backend")
+        if backend == "sqlite" and method != "sqlite":
+            raise ValueError("graph_store_backend='sqlite' requires build.method='sqlite'")
+        if previous is not None and (method == "sqlite" or backend == "neo4j"):
+            raise NotImplementedError("existing_store requires the in-memory networkx builder")
+        if backend == "neo4j" and method == "sqlite":
+            raise ValueError("Cannot stream to Neo4j with build.method='sqlite'")
 
-        If ``chunks`` is a ``PreprocessResult`` and contains pre-extracted
-        entities/triples, extraction is skipped and those are used directly.
+        prior = previous.to_networkx() if previous is not None else None
+        if prior is not None and (not isinstance(prior, nx.DiGraph) or prior.is_multigraph()):
+            raise TypeError("existing_store must materialise to an nx.DiGraph")
+        snapshot = None
+        graph = None
+        extra = {}
+        recipe = self.local_recipe
+        self._run_recipe = None
+        if recipe is not None and not isinstance(chunks, PreprocessResult):
+            self._run_recipe = recipe
+            saved = _saved_snapshot(previous, prior) if previous is not None else None
+            if saved is not None:
+                built = recipe.add(Graph(saved), documents=chunks)
+                prior = None
+            else:
+                built = recipe.build(chunks)
+            graph = built.to_networkx()
+            if prior is None:
+                snapshot = built.snapshot
+                graph.graph["snapshot"] = to_record(snapshot)
+            if backend == "neo4j" or method == "sqlite":
+                sources = {d.doc_id: d.source for d in chunks}
+                chunks = [
+                    Document(c.text, sources[c.doc_id], c.id, metadata={"parent_doc_id": c.doc_id})
+                    for c in built.snapshot.extraction.chunks
+                ]
+            if backend == "neo4j":
+                entities, triples = _projection(graph)
+        else:
+            result = chunks if isinstance(chunks, PreprocessResult) else PreprocessResult(chunks)
+            # Rewrite only automatic IDs before extraction. A caller's pre-extracted
+            # assertions already refer to explicit endpoints, so those must agree.
+            if prior is not None and not (result.entities or result.triples):
+                result = replace(result, chunks=[_legacy_chunk(c, prior) for c in result.chunks])
+            chunks = result.chunks
+            extra = result.extra
+            entities, triples = self._legacy_rows(result, result.raw_docs or raw_docs)
 
-        Args:
-            existing_store: Optional ``GraphStore`` of an existing KG to
-                continue building on top of (new content is merged in).
-            graph_store: Optional pre-configured ``GraphStore`` to build into
-                and return — e.g. ``Neo4jGraphStore(uri=..., user=..., ...)``
-                so connection credentials are set once instead of per-call
-                ``graph_store_options``.
+        output: dict[str, Any] = {}
+        if backend == "neo4j":
+            graph, store, stats = self._build_kg_streaming_neo4j(chunks, entities, triples, target)
+            output["neo4j_stats"] = stats
+        else:
+            if graph is None:
+                graph = GraphBuilder(ontology=self._load_ontology()).build(entities, triples)
+            if prior is not None:
+                graph = _merge(prior, graph)
+            entities, triples = _projection(graph)
+            if snapshot is not None:
+                output["snapshot"] = snapshot
+            if method == "sqlite":
+                self.output_dir.mkdir(parents=True, exist_ok=True)
+                writer = SQLiteGraphWriter(db_path=str(self.output_dir / "knowledge_graph.db"))
+                build_kg_into(
+                    writer,
+                    chunks,
+                    [e for e in entities if e["type"] not in ("Chunk", "Document")],
+                    [t for t in triples if t[1] not in ("part_of", "next")],
+                )
+                store = SQLiteGraphStore(writer.graph)
+                if backend != "sqlite":
+                    store.close()
+            if backend != "sqlite":
+                store = self._build_graph_store(graph, method, entities, triples)
+        if extra:
+            output["extra"] = extra
+        self._graph_store = store
+        return dict(output, graph=graph, graph_store=store, entities=entities, triples=triples)
 
-        Returns:
-            Dict with ``graph``, ``entities``, ``triples``, and
-            ``graph_store`` (in-memory ``NetworkXGraphStore`` by default).
-        """
-        from kglab._shared.types import PreprocessResult
-
+    def _legacy_rows(
+        self, result: PreprocessResult, raw_docs: list[Document]
+    ) -> tuple[list[dict[str, Any]], list[tuple]]:
+        """Resolve domain entities only. Structural IDs are exact source identifiers."""
+        chunks = result.chunks
         ontology = self._load_ontology()
-        existing_store = (
-            existing_store if existing_store is not None else getattr(self, "_existing_store", None)
-        )
-        target_store = (
-            graph_store if graph_store is not None else getattr(self, "_target_store", None)
-        )
-        ext_cfg = self.extraction or ExtractionConfig.from_dict(self._config.get("extraction"))
-
-        # ── Unpack PreprocessResult if provided ────────────────
-        pre_extracted_entities: list[dict[str, Any]] = []
-        pre_extracted_triples: list[tuple] = []
-        extra: dict[str, Any] = {}
-        if isinstance(chunks, PreprocessResult):
-            pre_extracted_entities = chunks.entities
-            pre_extracted_triples = chunks.triples
-            extra = chunks.extra
-            chunks = chunks.chunks
-
+        ext_cfg = self.extraction or ExtractionConfig()
+        pre_extracted_entities = result.entities
+        pre_extracted_triples = result.triples
         # ── Extract entities and triples (or use pre-extracted) ─
-        if pre_extracted_entities:
+        if pre_extracted_entities or pre_extracted_triples:
             print(
                 f"[build_kg] Using {len(pre_extracted_entities)} pre-extracted entities "
                 f"and {len(pre_extracted_triples)} triples from preprocessing"
@@ -372,55 +550,31 @@ class Baseline(Pipeline):
                 raise ValueError("extraction.mode must be one of: composed, joint")
 
         # ── Document-to-document relation extraction ───────────
-        raw_docs = self.raw_docs
         if ext_cfg.document_relation.enabled and raw_docs:
             entities, triples = self._extract_document_relations(
                 entities, triples, ext_cfg.document_relation, raw_docs=raw_docs
             )
-            # Free raw docs early to avoid holding both raw docs and chunks in RAM
-            self.free_raw_docs()
-
-        # ── Add chunk nodes and connect to parent documents ────
-        from kglab.kg_build.extract.document_relation._helpers import (
-            doc_entity_id,
-            make_chunk_entities,
-        )
-
-        chunk_entities = make_chunk_entities(chunks)
-        existing_ids = {e["id"] for e in entities}
-        for ce in chunk_entities:
-            if ce["id"] not in existing_ids:
-                entities.append(ce)
-                existing_ids.add(ce["id"])
-
-        # Link each chunk to its parent Document node
-        for ch in chunks:
-            parent_doc_id = ch.metadata.get("parent_doc_id", ch.source)
-            parent_node_id = doc_entity_id(
-                Document(
-                    content="",
-                    source=ch.source,
-                    doc_id=parent_doc_id,
-                )
-            )
-            triples.append((ch.doc_id, "part_of", parent_node_id, "", ch.doc_id))
-
-        # Link consecutive chunks within the same document
-        chunk_next_edges = 0
-        for i in range(len(chunks) - 1):
-            c1 = chunks[i]
-            c2 = chunks[i + 1]
-            parent1 = c1.metadata.get("parent_doc_id") or c1.source
-            parent2 = c2.metadata.get("parent_doc_id") or c2.source
-            if parent1 and parent1 == parent2:
-                triples.append((c1.doc_id, "next", c2.doc_id, "", c1.doc_id))
-                chunk_next_edges += 1
-
-        print(
-            f"[chunks] {len(chunk_entities)} chunk nodes, "
-            f"{len(chunks)} chunk→document edges, "
-            f"{chunk_next_edges} chunk→next_chunk edges"
-        )
+        parents = {c.doc_id: c.metadata.get("parent_doc_id") or c.source for c in chunks}
+        if len(parents) != len(chunks) or any(not p or p in parents for p in parents.values()):
+            raise ValueError("Supply unique chunk IDs and distinct parent_doc_id values")
+        documents = {
+            key: {"id": key, "type": "Document", "name": key}
+            for key in dict.fromkeys([*parents.values(), *(d.doc_id for d in raw_docs)])
+        }
+        aliases: dict[str, str] = {}
+        for key in documents:
+            alias = entity_id("Document", key)
+            if aliases.setdefault(alias, key) != key:
+                aliases[alias] = ""
+        for row in entities:
+            if row.get("type") == "Document":
+                key = row["id"]
+                if key not in documents:
+                    key = aliases.get(key, key)
+                if not key:
+                    raise ValueError("Ambiguous legacy document ID. Supply exact document IDs")
+                documents[key] = {**row, "id": key}
+        entities = [e for e in entities if e.get("type") not in {"Document", "Chunk"}]
 
         # ── Resolution ─────────────────────────────────────────
         res_cfg = self.resolution or ResolutionConfig.from_dict(self._config.get("resolution"))
@@ -430,15 +584,23 @@ class Baseline(Pipeline):
             threshold=res_cfg.threshold,
             **res_cfg.options,
         )
-        triples = [
-            (
-                entity_id_map.get(triple[0], triple[0]),
-                triple[1],
-                entity_id_map.get(triple[2], triple[2]),
-                *triple[3:],
-            )
-            for triple in triples
-        ]
+        known = {*documents, *parents, *(e["id"] for e in resolved)}
+        if len(known) != len(documents) + len(parents) + len(resolved):
+            raise ValueError("Document, chunk and entity IDs must be distinct")
+
+        def endpoint(key: str) -> str:
+            mapped = entity_id_map.get(key, key)
+            if isinstance(mapped, str) and mapped in known:
+                return mapped
+            if aliases.get(key):
+                return aliases[key]
+            raise ValueError(f"Unknown or ambiguous legacy endpoint {key!r}. Supply exact IDs")
+
+        triples = [(endpoint(t[0]), t[1], endpoint(t[2]), *t[3:]) for t in triples]
+        triples.extend((key, "part_of", parent, "", key) for key, parent in parents.items())
+        for first, second in zip(chunks, chunks[1:], strict=False):
+            if parents[first.doc_id] == parents[second.doc_id]:
+                triples.append((first.doc_id, "next", second.doc_id, "", first.doc_id))
 
         # ── Entity linking (enrich with external KB IDs) ───────
         link_cfg = self.linking or LinkingConfig.from_dict(self._config.get("linking"))
@@ -458,76 +620,7 @@ class Baseline(Pipeline):
         )
         triples.extend(entity_chunk_triples)
 
-        print(f"[entities] {len(entity_chunk_triples)} entity→chunk edges")
-
-        # ── Build ──────────────────────────────────────────────
-        bld_cfg = self.build or BuildConfig.from_dict(self._config.get("build"))
-        backend = self.graph_store_backend
-        if backend in (None, "auto"):
-            if isinstance(target_store, Neo4jGraphStore):
-                backend = "neo4j"
-            else:
-                backend = "sqlite" if bld_cfg.method == "sqlite" else "networkx"
-
-        if backend == "neo4j":
-            # Stream the KG directly into Neo4j — no in-memory graph.
-            graph, store, neo4j_stats = self._build_kg_streaming_neo4j(
-                chunks, resolved, triples, target_store=target_store
-            )
-            print(
-                f"[build_kg] streamed {len(resolved)} entities / {len(triples)} triples "
-                f"to Neo4j ({neo4j_stats.get('nodes_written', 0)} nodes, "
-                f"{neo4j_stats.get('edges_written', 0)} edges)"
-            )
-        else:
-            # One shared build path for every backend: write through a
-            # GraphWriter via build_kg_into.  Chunk/Document nodes and
-            # PART_OF/NEXT edges are derived from `chunks`; only entity
-            # nodes and semantic/APPEARS_IN triples are passed in.  Swap the
-            # writer to change where the graph is stored — the routine is
-            # storage-agnostic.
-            if bld_cfg.method == "sqlite":
-                writer = SQLiteGraphWriter(
-                    db_path=str(self.output_dir / "knowledge_graph.db"),
-                    ontology=ontology,
-                )
-            else:
-                writer = NetworkXGraphWriter(ontology=ontology)
-            build_kg_into(
-                writer,
-                chunks,
-                [e for e in resolved if e.get("type") not in ("Chunk", "Document")],
-                [t for t in triples if t[1] not in ("part_of", "next")],
-            )
-            graph = writer.graph
-
-            # Continue building on top of an existing KG when one is provided.
-            if existing_store is not None:
-                if bld_cfg.method == "sqlite":
-                    raise NotImplementedError(
-                        "existing_store is currently supported for the default "
-                        "in-memory backend only (build method 'networkx')."
-                    )
-                graph = self._merge_existing_graph(graph, existing_store)
-
-            # Expose the built graph through the storage-agnostic GraphStore.
-            store = self._build_graph_store(graph, bld_cfg.method, resolved, triples)
-            neo4j_stats = None
-
-        print(
-            f"[build_kg] {len(entities)} entities → {len(resolved)} resolved, "
-            f"{graph.number_of_nodes() if graph is not None else 0} nodes, "
-            f"{graph.number_of_edges() if graph is not None else 0} edges"
-        )
-        result: dict[str, Any] = {"graph": graph, "entities": resolved, "triples": triples}
-        if extra:
-            result["extra"] = extra
-        if neo4j_stats is not None:
-            result["neo4j_stats"] = neo4j_stats
-
-        self._graph_store = store
-        result["graph_store"] = store
-        return result
+        return [*documents.values(), *make_chunk_entities(chunks), *resolved], triples
 
     # ── GraphStore helpers ─────────────────────────────────────
 
@@ -552,7 +645,6 @@ class Baseline(Pipeline):
         which streams the graph directly into Neo4j during the build stage.
         """
         backend = self.graph_store_backend
-        dict(self.graph_store_options)
 
         if backend in (None, "auto"):
             backend = "sqlite" if method == "sqlite" else "networkx"
@@ -601,11 +693,15 @@ class Baseline(Pipeline):
         from kglab.kg_export.neo4j.upload import _get_connection
 
         options = dict(self.graph_store_options)
-        clear = bool(options.pop("clear", False))
+        clear = options.pop("clear", False)
+        if not isinstance(clear, bool):
+            raise TypeError("The streaming clear option must be a boolean")
 
         # Reuse the credentials of a pre-configured store (set once), so the
         # pipeline caller never repeats uri/user/password as arguments.
         if isinstance(target_store, Neo4jGraphStore):
+            if options:
+                raise ValueError("Pass credentials via graph_store or graph_store_options only")
             connection: dict[str, Any] = {
                 "uri": target_store.uri,
                 "user": target_store.user,
@@ -651,47 +747,6 @@ class Baseline(Pipeline):
         suffix = "json" if fmt == "json" else "graphml"
         return self.output_dir / f"knowledge_graph.{suffix}"
 
-    def _merge_existing_graph(self, graph: Any, existing_store: GraphStore) -> Any:
-        """Merge a newly built graph onto an existing KG from a ``GraphStore``.
-
-        The existing graph is materialised (``to_networkx()``) and the new
-        nodes and edges are merged in — combining edge predicates, evidence
-        sentences, source chunks, and weights instead of duplicating edges.
-        """
-        existing = existing_store.to_networkx()
-        if not isinstance(existing, nx.DiGraph):
-            raise TypeError(
-                "existing_store must materialise to an nx.DiGraph "
-                "(e.g. NetworkXGraphStore or JSONGraphStore) to continue building."
-            )
-
-        for node, data in graph.nodes(data=True):
-            if node in existing:
-                existing.nodes[node].update(data)
-            else:
-                existing.add_node(node, **data)
-
-        for u, v, data in graph.edges(data=True):
-            if existing.has_edge(u, v):
-                edge = existing.edges[u, v]
-                for pred in data.get("predicates", []):
-                    if pred not in edge.get("predicates", []):
-                        edge["predicates"] = edge.get("predicates", []) + [pred]
-                edge["weight"] = len(edge.get("predicates", []))
-                for key in ("source_texts", "source_chunk_ids"):
-                    for item in data.get(key, []):
-                        if item not in edge.get(key, []):
-                            edge[key] = edge.get(key, []) + [item]
-                for rel in data.get("relations", []):
-                    if rel not in edge.get("relations", []):
-                        edge["relations"] = edge.get("relations", []) + [rel]
-                if data.get("description") and not edge.get("description"):
-                    edge["description"] = data["description"]
-            else:
-                existing.add_edge(u, v, **data)
-
-        return existing
-
     def execute(
         self,
         input_paths: list[str | Path] | None = None,
@@ -702,6 +757,8 @@ class Baseline(Pipeline):
         graph_store_backend: str | None = None,
         graph_store_options: dict[str, Any] | None = None,
         graph_store: GraphStore | None = None,
+        *,
+        export_config: ExportConfig | None = None,
     ) -> dict[str, Any]:
         """Full pipeline, forwarding export config and paths.
 
@@ -723,21 +780,39 @@ class Baseline(Pipeline):
             The built KG dict (see ``Pipeline.execute``) — including
             ``"graph_store"`` (in-memory ``NetworkXGraphStore`` by default).
         """
-        if existing_store is not None:
-            self._existing_store = existing_store
-        if graph_store is not None:
-            self._target_store = graph_store
-        if graph_store_backend is not None:
-            self.graph_store_backend = graph_store_backend
-        if graph_store_options is not None:
-            self.graph_store_options = graph_store_options
-        return super().execute(
-            input_paths=input_paths,
-            output_dir=output_dir,
-            export_config=self.export_config,
-            cache=cache,
-            force=force,
+        defaults = (
+            self._target_store,
+            self.graph_store_backend,
+            self.graph_store_options,
+            self.export_config,
         )
+        self._existing_store = existing_store
+        self.free_raw_docs()
+        try:
+            if export_config is not None:
+                self.export_config = export_config
+            if graph_store is not None:
+                self._target_store = graph_store
+            if graph_store_backend is not None:
+                self.graph_store_backend = graph_store_backend
+            if graph_store_options is not None:
+                self.graph_store_options = graph_store_options
+            return super().execute(
+                input_paths=input_paths,
+                output_dir=output_dir,
+                export_config=self.export_config,
+                cache=cache,
+                force=force,
+            )
+        finally:
+            (
+                self._target_store,
+                self.graph_store_backend,
+                self.graph_store_options,
+                self.export_config,
+            ) = defaults
+            self._existing_store = None
+            self.free_raw_docs()
 
     def _build_run_manifest(self, results_summary: dict[str, Any]) -> Any:
         """Populate the run manifest with all Baseline stage configs.
@@ -745,17 +820,6 @@ class Baseline(Pipeline):
         Resolves defaults for any config not explicitly passed at construction
         time so the manifest always captures the effective configuration.
         """
-        from dataclasses import asdict
-
-        from kglab._shared.stage_config import (
-            BuildConfig,
-            EvalConfig,
-            ExportConfig,
-            ExtractionConfig,
-            LinkingConfig,
-            ResolutionConfig,
-        )
-
         manifest = super()._build_run_manifest(results_summary)
 
         # ── Preprocessing config ──
@@ -790,6 +854,14 @@ class Baseline(Pipeline):
         if ontology_path:
             manifest.ontology = {"path": str(ontology_path)}
 
+        if self._run_recipe is not None and self.graph_store is not None:
+            description = self._run_recipe.describe()
+            manifest.preprocess = {
+                "transforms": description["transforms"],
+                "chunker": description["chunker"],
+            }
+            manifest.extraction = description["extractor"]
+            manifest.resolution = description["resolver"]
         return manifest
 
     def _extract_document_relations(
@@ -812,7 +884,9 @@ class Baseline(Pipeline):
                 "composite", methods=methods, method_options=config.method_options
             )
         else:
-            extractor = create_doc_relation_method(methods[0])
+            extractor = create_doc_relation_method(
+                methods[0], **config.method_options.get(methods[0], {})
+            )
 
         doc_entities, doc_triples = extractor.extract(docs)
 
@@ -830,3 +904,13 @@ class Baseline(Pipeline):
             f"({', '.join(methods)})"
         )
         return entities, triples
+
+
+_DEFAULT_RECIPE = LocalPipeline.local()
+# Read legacy defaults from the signature so changes to a setting after
+# construction are reflected when choosing which stages to run.
+_PREPROCESS_DEFAULTS = {
+    name: parameter.default
+    for name, parameter in signature(Baseline.__init__).parameters.items()
+    if parameter.kind == parameter.KEYWORD_ONLY
+}

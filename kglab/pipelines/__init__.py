@@ -7,6 +7,7 @@ are discoverable by ``main.py`` and ``BenchmarkRunner`` via their string name.
 from kglab.pipelines._base import Pipeline
 from kglab.pipelines.baseline import Baseline
 from kglab.pipelines.local import Semantic
+from kglab.pipelines.local_pipeline import Pipeline as LocalPipeline
 from kglab.pipelines.streaming import StreamingPipeline
 
 #: Registry mapping variant name strings → Pipeline subclasses.
@@ -25,6 +26,7 @@ PIPELINE_REGISTRY: dict[str, type[Pipeline]] = {
 
 __all__ = [
     "Baseline",
+    "LocalPipeline",
     "PIPELINE_REGISTRY",
     "Pipeline",
     "Semantic",
