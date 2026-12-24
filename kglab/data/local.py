@@ -78,6 +78,10 @@ def from_paths(
     back to the URL and then to the document ID, so a record stays equal when its
     file moves. The paths are kept in ``metadata["machine_path"]``.
 
+    For a two-batch JSON object with ``documents`` and ``more_documents`` lists,
+    file-based experiments read only the initial ``documents`` batch. Use
+    ``tiny()`` to get the packaged example's second batch and labels.
+
     Known limitation: a row without an ``id`` or ``url`` gets its ID from the file name
     and row number. Inserting, removing or reordering rows therefore changes the IDs of
     later rows, and renaming the file changes all of them. Files with the same name read
@@ -136,6 +140,11 @@ def read_rows(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
                     yield number, _object(line, f"{path}:{number}")
     elif suffix == ".json":
         data = _parse(path.read_bytes(), str(path))
+        if isinstance(data, dict) and data.keys() == {"documents", "more_documents"}:
+            for field in ("documents", "more_documents"):
+                if not isinstance(data[field], list):
+                    raise ValueError(f"{path}: {field} must be a list of documents")
+            data = data["documents"]
         for number, item in enumerate(data if isinstance(data, list) else [data], start=1):
             yield number, _object(item, f"{path}:{number}")
     elif suffix == ".csv":

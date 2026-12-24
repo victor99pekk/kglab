@@ -20,7 +20,12 @@ class SpacyExtractor(EntityExtractor):
     @property
     def nlp(self):
         if self._nlp is None:
-            import spacy
+            try:
+                import spacy
+            except ImportError as exc:
+                raise ImportError(
+                    "The spaCy extractor requires spaCy. Install it with `uv sync --extra spacy`."
+                ) from exc
 
             try:
                 self._nlp = spacy.load(self.model_name)

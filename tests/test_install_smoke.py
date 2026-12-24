@@ -28,9 +28,10 @@ def test_installed_wheel(tmp_path):
     run("uv", "build", "--wheel", "--python", sys.executable, "--out-dir", tmp_path)
     (wheel,) = tmp_path.glob("kglab-*.whl")
     with ZipFile(wheel) as archive:
-        assert archive.read("kglab/resources/default_ontology.yaml") == (
-            ROOT / "configs/default_ontology.yaml"
-        ).read_bytes()
+        assert (
+            archive.read("kglab/resources/default_ontology.yaml")
+            == (ROOT / "configs/default_ontology.yaml").read_bytes()
+        )
         for fixture in (ROOT / "kglab/data/fixtures").glob("*.json"):
             assert archive.read(fixture.relative_to(ROOT).as_posix()) == fixture.read_bytes()
 
@@ -70,6 +71,23 @@ assert ontology.relationship_types == {}
     )
 
 
+def test_missing_optional_dependencies_explain_installation(monkeypatch):
+    from kglab.kg_build.extract.registry import create_entity_method
+    from kglab.preprocess.curate.en.processing import CurationTextProcessor
+    from kglab.preprocess.dedup import GlobalDeduplicator
+
+    monkeypatch.setitem(sys.modules, "datasketch", None)
+    monkeypatch.setitem(sys.modules, "spacy", None)
+    with pytest.raises(ImportError, match="--extra dedup"):
+        GlobalDeduplicator().cluster(
+            [{"doc_id": "A", "content": "Alice works at Acme.", "quality_score": 1.0}]
+        )
+    with pytest.raises(ImportError, match="--extra spacy"):
+        create_entity_method("spacy").extract("Alice works at Acme.")
+    with pytest.raises(RuntimeError, match="--extra spacy"):
+        CurationTextProcessor("en").word_tokens("Alice works at Acme.")
+
+
 def test_missing_override_does_not_fall_back(tmp_path):
     with pytest.raises(FileNotFoundError):
         Baseline(ontology_path=tmp_path / "missing.yaml")._load_ontology()
@@ -96,9 +114,7 @@ def test_invalid_arguments(args):
 
 @pytest.mark.parametrize("argument", ["GRAPH_PATH=my graph.json", "GRAPH=kg/demo"])
 def test_upload_without_clear(argument):
-    command = subprocess.check_output(
-        ["make", "-n", "neo4j-upload", argument], cwd=ROOT, text=True
-    )
+    command = subprocess.check_output(["make", "-n", "neo4j-upload", argument], cwd=ROOT, text=True)
     assert "upload_graph(" in command
     assert "clear=False" in command
     assert "clear=True" not in command

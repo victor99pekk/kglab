@@ -79,11 +79,11 @@ class CurationTextProcessor:
         if not text:
             return []
         if self.language == "en":
-            spans = [
+            english_spans = [
                 TextSpan(sentence.start_char, sentence.end_char)
                 for sentence in self._english_doc(text).sents
             ]
-            return spans or [TextSpan(0, len(text))]
+            return english_spans or [TextSpan(0, len(text))]
 
         try:
             from underthesea import sent_tokenize
@@ -109,8 +109,10 @@ class CurationTextProcessor:
         if self._english_nlp is None:
             try:
                 import spacy
-            except ImportError as error:  # pragma: no cover - base dependency
-                raise RuntimeError("English curation requires spaCy.") from error
+            except ImportError as error:
+                raise RuntimeError(
+                    "English curation requires spaCy. Install it with `uv sync --extra spacy`."
+                ) from error
             self._english_nlp = spacy.blank("en")
             self._english_nlp.add_pipe("sentencizer")
         return self._english_nlp(text)
@@ -273,7 +275,7 @@ class SemanticReviewer:
                 similarity = float(scores[index][rank])
                 if similarity < self.threshold:
                     continue
-                key = tuple(sorted((index, candidate_index)))
+                key = min(index, candidate_index), max(index, candidate_index)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -369,13 +371,14 @@ class SemanticReviewer:
                 revision=self.model_revision,
                 device=self.device,
             )
-        return self._model.encode(
+        encoded: Sequence[Sequence[float]] = self._model.encode(
             texts,
             batch_size=len(texts),
             normalize_embeddings=True,
             convert_to_numpy=True,
             show_progress_bar=False,
         )
+        return encoded
 
     def _nearest_neighbors(self, embeddings: Any) -> tuple[Any, Any]:
         import numpy as np
@@ -390,13 +393,9 @@ class SemanticReviewer:
         try:
             import faiss
         except ImportError as error:
-            if self.encoder is None:
-                raise RuntimeError(
-                    "Semantic review requires faiss. Install: uv pip install -e '.[curation]'"
-                ) from error
-            scores = embeddings @ embeddings.T
-            indices = np.argsort(-scores, axis=1)[:, :limit]
-            return np.take_along_axis(scores, indices, axis=1), indices
+            raise RuntimeError(
+                "Semantic review requires faiss. Install it with `uv sync --extra curation`."
+            ) from error
         index: Any = faiss.IndexFlatIP(embeddings.shape[1])
         if self.device.startswith("cuda") and hasattr(faiss, "StandardGpuResources"):
             try:
@@ -407,7 +406,8 @@ class SemanticReviewer:
                 # usable device exists. CPU search remains deterministic.
                 index = faiss.IndexFlatIP(embeddings.shape[1])
         index.add(embeddings)
-        return index.search(embeddings, limit)
+        scores, indices = index.search(embeddings, limit)
+        return scores, indices
 
     def _load_cache(self, cache_path: Path | None) -> dict[str, tuple[str, Any]]:
         if cache_path is None or not cache_path.exists():

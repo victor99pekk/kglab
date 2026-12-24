@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from kglab._shared.records import Snapshot
 from kglab.kg_eval._base import BaseEvaluator
 from kglab.kg_eval.comparison import differences, score
 from kglab.kg_eval.metrics import AccuracyEvaluator, QualityEvaluator
@@ -51,9 +52,9 @@ def evaluate_kg(
 ) -> dict[str, Any]:
     """Evaluate a built KG — the standalone replacement for ``Pipeline.evaluate``.
 
-    Runs quality metrics plus a structural audit, and (when ``llm_client``
-    is provided) LLM accuracy evaluation.  With ``output_dir``, writes
-    ``metrics.json``.
+    Snapshots use the same descriptive counts as paired comparisons, with
+    no labels. Legacy results use quality metrics and a structural audit.
+    With ``output_dir``, writes ``metrics.json``.
 
     Pipelines with no in-memory graph (e.g. Neo4j-backed streaming
     pipelines) have nothing to score here; if they already wrote
@@ -64,7 +65,7 @@ def evaluate_kg(
             by ``Pipeline.execute`` / ``build_kg``).
         output_dir: If given, write ``metrics.json`` here.
         llm_client: Optional ``(prompt: str) -> str`` callable for accuracy eval.
-        legacy_overall_score: Keep the historical ``overall_score``, marked with
+        legacy_overall_score: For legacy results keep ``overall_score``, marked with
             ``overall_score_mode="legacy_heuristic"``. The CLI and ``BenchmarkResult``
             still read it from ``metrics.json``. It does not measure correctness.
 
@@ -72,6 +73,7 @@ def evaluate_kg(
         The evaluation report dict.
     """
     graph = (kg or {}).get("graph")
+    snapshot = (kg or {}).get("snapshot")
     entities = (kg or {}).get("entities", [])
     triples = (kg or {}).get("triples", [])
 
@@ -83,17 +85,21 @@ def evaluate_kg(
         if store is not None and not isinstance(store, Neo4jGraphStore):
             graph = store.to_networkx()
 
-    if graph is not None:
-        report: dict[str, Any] = {}
-        report.update(
-            metrics.evaluate(graph, entities, triples, legacy_overall_score=legacy_overall_score)
+    if isinstance(snapshot, Snapshot):
+        # A traversal view also contains documents, chunks and a row per citation.
+        # Count each domain fact once, even when several sources support it.
+        report = score(snapshot)
+        report["num_entities"] = len(snapshot.entities)
+        report["num_triples"] = len(snapshot.facts)
+        if graph is not None:
+            report["num_nodes"] = graph.number_of_nodes()
+            report["num_edges"] = graph.number_of_edges()
+    elif graph is not None:
+        report = metrics.evaluate(
+            graph, entities, triples, legacy_overall_score=legacy_overall_score
         )
         report["structural_audit"] = structural.run(graph, entities, triples)
         report["num_entities"] = len(entities)
-        if llm_client is not None:
-            report["accuracy"] = AccuracyEvaluator(llm_client=llm_client).evaluate(
-                graph, entities, triples
-            )
     else:
         # No in-memory graph to score (e.g. streaming pipelines in Neo4j).
         stats = (kg or {}).get("neo4j_stats", {})
@@ -103,6 +109,15 @@ def evaluate_kg(
             "num_entities": len(entities),
             "num_triples": len(triples),
         }
+
+    if llm_client is not None and graph is not None:
+        if isinstance(snapshot, Snapshot):
+            ids = {e.id for e in snapshot.entities}
+            entities = [e for e in entities if e["id"] in ids]
+            triples = [t[:4] for t in triples if t[0] in ids and t[2] in ids]
+        report["accuracy"] = AccuracyEvaluator(llm_client=llm_client).evaluate(
+            graph, entities, triples
+        )
 
     if output_dir is not None:
         path = Path(output_dir) / "metrics.json"

@@ -17,6 +17,7 @@ from typing import Any
 
 import networkx as nx
 import pytest
+import yaml
 
 import kglab.benchmark_pipeline.compare as compare_module
 from kglab import benchmark_pipeline as benchmark
@@ -609,6 +610,39 @@ def test_actual_local_pipeline():
 
 
 # ── Legacy runner ──────────────────────────────────────────────
+
+
+def test_snapshot_experiment_counts_facts_once_and_excludes_structure(tmp_path):
+    sample = datasets.tiny()
+    path = tmp_path / "input.jsonl"
+    path.write_text(
+        "".join(
+            json.dumps({"id": doc.doc_id, "text": doc.content}) + "\n"
+            for doc in (*sample.documents, *sample.more_documents)
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "results"
+    config = ExperimentConfig(name="local", input_paths=[path], output_dir=out)
+    result = BenchmarkRunner.from_config(config).run()
+    saved = json.loads((out / "metrics.json").read_text(encoding="utf-8"))
+    manifest = yaml.safe_load((out / "run_manifest.yaml").read_text(encoding="utf-8"))
+
+    assert result.num_entities == manifest["results"]["entities"] == 3
+    assert result.num_triples == manifest["results"]["triples"] == 2
+    assert saved["counts"]["evidence"] == 3
+    assert saved["num_nodes"] == manifest["results"]["nodes"] == 11
+    assert saved["facts"]["status"] == "no_labels"
+    assert "overall_score" not in saved
+    artifact = Path(result.artifacts["json"])
+    expected = LocalPipeline.local().build(datasets.from_paths(path).documents)
+    assert Graph.load(artifact).snapshot == expected.snapshot
+
+    stale = json.loads(artifact.read_text(encoding="utf-8"))
+    stale["triples"].pop()
+    artifact.write_text(json.dumps(stale), encoding="utf-8")
+    with pytest.raises(ValueError, match="migration"):
+        Graph.load(artifact)
 
 
 class FilePipeline(Pipeline):
