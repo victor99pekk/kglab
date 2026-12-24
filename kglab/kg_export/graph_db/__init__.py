@@ -10,7 +10,7 @@ Usage::
     from kglab.kg_export.graph_db import Neo4jUploader
 
     uploader = Neo4jUploader(uri="bolt://localhost:7687", user="neo4j", password="...")
-    uploader.upload("output/knowledge_graph.json", clear=True)
+    uploader.upload("output/knowledge_graph.json")
 
 Or through the convenience API::
 

@@ -1,9 +1,6 @@
 """Tests for canonical KG upload into Neo4j without a live database."""
 
 import json
-import sys
-from importlib.util import find_spec
-from types import SimpleNamespace
 
 import pytest
 
@@ -67,7 +64,7 @@ def _matching_calls(session, pattern):
     return [(query, parameters) for query, parameters in session.calls if pattern in query]
 
 
-def test_upload_prefers_entities_and_triples_and_needs_no_apoc(tmp_path, monkeypatch):
+def test_upload_merges_consistent_records_without_deleting_or_requiring_apoc(tmp_path, monkeypatch):
     graph_path = tmp_path / "knowledge_graph.json"
     graph_path.write_text(
         json.dumps(
@@ -99,9 +96,19 @@ def test_upload_prefers_entities_and_triples_and_needs_no_apoc(tmp_path, monkeyp
                     "edges": [
                         {
                             "source": "entity:alice",
+                            "target": "chunk:one",
+                            "predicates": ["APPEARS_IN"],
+                        },
+                        {
+                            "source": "chunk:one",
                             "target": "document:one",
-                            "predicates": ["legacy_should_not_upload"],
-                        }
+                            "predicates": ["part_of"],
+                        },
+                        {
+                            "source": "entity:alice",
+                            "target": "entity:acme",
+                            "predicates": ["works_at"],
+                        },
                     ],
                 },
                 "entities": [
@@ -164,14 +171,14 @@ def test_upload_prefers_entities_and_triples_and_needs_no_apoc(tmp_path, monkeyp
     driver = _FakeDriver(session)
     monkeypatch.setattr(upload, "_get_connection", lambda **_kwargs: driver)
 
-    upload.upload_graph(graph_path, clear=True)
+    upload.upload_graph(graph_path)
 
     all_queries = "\n".join(_queries(session))
     assert "apoc." not in all_queries
-    assert "LEGACY_SHOULD_NOT_UPLOAD" not in all_queries
+    assert "DELETE" not in all_queries
     assert "MERGE (a)-[rel:APPEARS_IN]->(b)" in all_queries
     assert "MERGE (a)-[rel:PART_OF]->(b)" in all_queries
-    assert "MERGE (a)-[rel:WORKS_AT]->(b)" in all_queries
+    assert "MERGE (a)-[rel:WORKS_AT {predicate: row.predicate}]->(b)" in all_queries
     assert all_queries.count("CREATE CONSTRAINT") == 3
     assert driver.closed
 
@@ -183,11 +190,19 @@ def test_upload_prefers_entities_and_triples_and_needs_no_apoc(tmp_path, monkeyp
     assert alice["importance_score"] == 0.75
     assert "source_chunk_ids" not in alice
 
-    semantic_upload = _matching_calls(session, "MERGE (a)-[rel:WORKS_AT]->(b)")
-    assert semantic_upload[0][1]["rows"] == [
+    semantic_upload = _matching_calls(
+        session, "MERGE (a)-[rel:WORKS_AT {predicate: row.predicate}]->(b)"
+    )
+    (row,) = semantic_upload[0][1]["rows"]
+    assert {
+        (e["evidence_sentence"], e["source_chunk_id"]) for e in map(json.loads, row["evidence"])
+    } == {("Alice joined Acme.", "chunk:two"), ("Alice works at Acme.", "chunk:one")}
+    assert [row] == [
         {
             "source": "entity:alice",
             "target": "entity:acme",
+            "predicate": "works_at",
+            "evidence": row["evidence"],
             "evidence_sentences": [
                 "Alice joined Acme.",
                 "Alice works at Acme.",
@@ -242,14 +257,14 @@ def test_public_neo4j_uploader_forwards_connection_options(tmp_path, monkeypatch
         uri="bolt://neo4j.example:7687",
         user="graph-user",
         password="secret",
-    ).upload(graph_path, clear=True)
+    ).upload(graph_path)
 
     assert connection_options == {
         "uri": "bolt://neo4j.example:7687",
         "user": "graph-user",
         "password": "secret",
     }
-    assert "MATCH (n) DETACH DELETE n" in "\n".join(_queries(session))
+    assert "DELETE" not in "\n".join(_queries(session))
     assert driver.closed
 
 
@@ -261,12 +276,8 @@ def test_connection_overrides_reach_neo4j_driver(monkeypatch):
         captured.update({"uri": uri, "auth": auth})
         return expected_driver
 
-    if find_spec("neo4j") is None:
-        # Keep testing the same connection arguments in a core-only environment.
-        stub = SimpleNamespace(GraphDatabase=SimpleNamespace(driver=fake_driver))
-        monkeypatch.setitem(sys.modules, "neo4j", stub)
-    else:
-        monkeypatch.setattr("neo4j.GraphDatabase.driver", fake_driver)
+    neo4j = pytest.importorskip("neo4j", reason="driver argument test needs the neo4j extra")
+    monkeypatch.setattr(neo4j.GraphDatabase, "driver", fake_driver)
 
     driver = upload._get_connection(
         uri="bolt://neo4j.example:7687",
@@ -305,53 +316,71 @@ def test_legacy_graph_edges_remain_uploadable():
         }
     }
 
-    assert [node["id"] for node in upload._canonical_nodes(data)] == [
+    nodes, relationships = upload.validate_upload(data)
+    assert [node["id"] for node in nodes] == [
         "entity:alice",
         "entity:bob",
     ]
-    assert upload._canonical_relationships(data) == [
+    assert relationships == [
         {
             "source": "entity:alice",
             "predicate": "knows",
             "target": "entity:bob",
             "evidence_sentence": "Alice knows Bob.",
             "source_chunk_id": "chunk:one",
-            "description": "",
         }
     ]
 
 
-def test_upload_rejects_relationship_with_missing_endpoint():
-    with pytest.raises(ValueError, match="entity:missing"):
-        upload._validate_endpoints(
-            [{"id": "entity:alice", "type": "PERSON"}],
-            [
-                {
-                    "source": "entity:alice",
-                    "predicate": "knows",
-                    "target": "entity:missing",
-                }
-            ],
-        )
+@pytest.mark.parametrize(
+    ("triple", "message"),
+    [
+        (["a", "knows", "entity:missing"], "entity:missing"),
+        (["a", "appears_in", "b"], "expected Entity->Chunk, got PERSON->PERSON"),
+        (["a", "knows", " "], "endpoint ID"),
+        (["", "knows", "b"], "endpoint ID"),
+        (["a", "", "b"], "predicate"),
+    ],
+)
+def test_bad_triple_never_connects(tmp_path, monkeypatch, triple, message):
+    path = tmp_path / "kg.json"
+    nodes = [{"id": "a", "type": "PERSON"}, {"id": "b", "type": "PERSON"}]
+    path.write_text(json.dumps({"entities": nodes, "triples": [triple]}))
+    monkeypatch.setattr(upload, "_get_connection", lambda **kw: pytest.fail("connected"))
+    with pytest.raises(ValueError, match=message):
+        upload.upload_graph(path)
 
 
-def test_upload_rejects_invalid_structural_endpoint_types():
-    nodes = [
-        {"id": "entity:alice", "type": "PERSON"},
-        {"id": "entity:bob", "type": "PERSON"},
-    ]
+def test_reset_is_separate_and_explicit(tmp_path, monkeypatch):
+    session = _FakeSession()
+    driver = _FakeDriver(session)
+    calls = []
 
-    with pytest.raises(ValueError, match=r"expected Entity->Chunk, got PERSON->PERSON"):
-        upload._validate_endpoints(
-            nodes,
-            [
-                {
-                    "source": "entity:alice",
-                    "predicate": "appears_in",
-                    "target": "entity:bob",
-                }
-            ],
-        )
+    def connect(**kwargs):
+        calls.append(kwargs)
+        return driver
+
+    monkeypatch.setattr(upload, "_get_connection", connect)
+    with pytest.raises(ValueError, match="clear_database"):
+        Neo4jUploader().upload(tmp_path / "graph.json", clear=True)
+    assert not calls
+    upload.clear_database(uri="bolt://test", user="test", password="test")
+    assert _queries(session) == ["MATCH (n) DETACH DELETE n"]
+    assert driver.closed
+
+
+def test_secrets_are_redacted_on_failure(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "kg.json"
+    path.write_text('{"entities":[],"triples":[]}')
+
+    def fail(**kwargs):
+        raise RuntimeError(str(kwargs))
+
+    monkeypatch.setattr(upload, "_get_connection", fail)
+    uploader = Neo4jUploader(uri="bolt://private", user="private", password="private")
+    with pytest.raises(RuntimeError, match="Neo4j") as failure:
+        uploader.upload(path)
+    assert "private" not in repr(uploader) + str(failure.value) + caplog.text
 
 
 def test_document_replacement_uses_appears_in_and_preserves_other_provenance():
@@ -391,3 +420,48 @@ def test_relationship_type_is_safe_for_generated_cypher():
     assert _safe_rel_type("works at / for") == "WORKS_AT___FOR"
     assert _safe_rel_type("123") == "REL_123"
     assert _safe_rel_type("---") == "RELATION"
+
+
+def test_downloaded_view_can_be_validated_without_losing_evidence(tmp_path, monkeypatch):
+    nodes = [{"id": "Alice", "type": "PERSON"}, {"id": "Acme", "type": "ORG"}]
+
+    class DownloadSession(_FakeSession):
+        def run(self, query, **parameters):
+            if "properties(n)" in query:
+                return [{"node": node} for node in nodes]
+            return [
+                {
+                    "source": "Alice",
+                    "target": "Acme",
+                    "predicate": "works-at",
+                    "evidence": [json.dumps({"source": s}) for s in ("editor", "reviewer")],
+                    "sentences": [],
+                    "chunks": [],
+                }
+            ]
+
+    path = tmp_path / "view.json"
+    driver = _FakeDriver(DownloadSession())
+    monkeypatch.setattr(upload, "_get_connection", lambda **kwargs: driver)
+    upload.download_graph(path)
+    assert driver.closed
+    actual, rows = upload.validate_upload(json.loads(path.read_text()))
+    assert actual == nodes
+    assert [(r["source"], r["predicate"], r["target"], r["evidence_source"]) for r in rows] == [
+        ("Alice", "works-at", "Acme", source) for source in ("editor", "reviewer")
+    ]
+
+
+def test_driver_closes_if_upload_fails_and_does_not_log_secrets(tmp_path, monkeypatch, caplog):
+    class BrokenSession(_FakeSession):
+        def run(self, query, **parameters):
+            raise RuntimeError("private.example")
+
+    driver = _FakeDriver(BrokenSession())
+    monkeypatch.setattr(upload, "_get_connection", lambda **kwargs: driver)
+    path = tmp_path / "kg.json"
+    path.write_text('{"entities":[],"triples":[]}')
+    with pytest.raises(RuntimeError, match="Neo4j") as failure:
+        upload.upload_graph(path)
+    assert driver.closed
+    assert "private.example" not in str(failure.value) + caplog.text
