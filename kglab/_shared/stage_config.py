@@ -160,7 +160,7 @@ class ExportConfig:
     """Export format names: ``"json"``, ``"graphml"``, ``"neo4j"``."""
 
     neo4j_clear: bool = False
-    """If ``True``, wipe the Neo4j database before uploading."""
+    """Leave False. Upload rejects a reset request before opening a connection."""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> ExportConfig:

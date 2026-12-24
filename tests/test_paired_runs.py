@@ -1,6 +1,6 @@
 """Tests for paired comparison and for faithful execution by the legacy runner.
 
-``Recipe`` stands in for A07's pipeline. It follows the same contract, and its stages are
+``Recipe`` stands in for the local pipeline. It follows the same contract, and its stages are
 the real chunker, extractor, resolver, checkpoint and assembler.
 """
 
@@ -12,7 +12,6 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +37,7 @@ from kglab.kg_build.build.assemble import assemble
 from kglab.kg_build.extract.local import rules
 from kglab.kg_build.resolve.local import exact
 from kglab.kg_eval import score
-from kglab.pipelines import PIPELINE_REGISTRY, Pipeline, Semantic, checkpoint
+from kglab.pipelines import PIPELINE_REGISTRY, LocalPipeline, Pipeline, Semantic, checkpoint
 from kglab.preprocess.local import sentences, whole
 
 
@@ -52,7 +51,7 @@ def renamed(mentions):
 
 @dataclass(frozen=True)
 class Recipe:
-    """The A07 contract over the real components."""
+    """The local pipeline contract over the real components."""
 
     transforms: tuple = ()
     chunker: Callable = sentences
@@ -586,16 +585,7 @@ def test_compare_is_a_function_and_a_module_in_any_import_order():
     subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).parents[1])
 
 
-# ── A07 ────────────────────────────────────────────────────────
-
-
-@pytest.mark.skipif(
-    find_spec("kglab.pipelines.local_pipeline") is None,
-    reason="A07 (kglab.pipelines.local_pipeline) is not merged yet. Run on the combined revision",
-)
 def test_actual_local_pipeline():
-    from kglab.pipelines.local_pipeline import Pipeline as LocalPipeline
-
     counter = CountingRules({"version": 1})
     base = LocalPipeline.local().replace(extractor=counter)
     trial = base.replace(resolver=separate_mentions)
@@ -615,7 +605,7 @@ def test_actual_local_pipeline():
 
     default = compare({"local": LocalPipeline.local(), "double": Recipe()}, dataset=sample)
     assert default.results["double"]["differences"]["total"] == 0
-    assert default.results["double"]["replayed"], "A07 must return B06's preparation key"
+    assert default.results["double"]["replayed"], "Both recipes must use the same preparation key"
 
 
 # ── Legacy runner ──────────────────────────────────────────────

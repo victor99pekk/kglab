@@ -1,7 +1,6 @@
 """Non-mutating append through real source, resolution and persistence boundaries."""
 
 from dataclasses import replace
-from importlib.util import find_spec
 
 import networkx as nx
 import pytest
@@ -12,6 +11,7 @@ from kglab.graph import Graph, combine_extractions, restore_manual
 from kglab.kg_build.build.assemble import assemble
 from kglab.kg_build.extract.local import rules
 from kglab.kg_build.resolve.local import exact
+from kglab.kg_export.sqlite_store import SQLiteStore
 from kglab.preprocess.local import sentences
 
 SAMPLE = tiny()
@@ -276,19 +276,15 @@ def test_matching_names_do_not_authorize_reusing_a_manual_id():
         restore_manual(previous, rebuilt)
 
 
-# This same-wave adapter is available on the combined revision.
-if find_spec("kglab.kg_export.sqlite_store") is not None:
-    from kglab.kg_export.sqlite_store import SQLiteStore
-
-    def test_sqlite_append(tmp_path):
-        path = tmp_path / "graph.db"
-        graph = _resolve(_extraction(A))
-        (job,) = graph.facts
-        reviewed = graph.add_facts([replace(job, evidence=(Evidence("review"),))])
-        reviewed.save(SQLiteStore(path))
-        loaded = Graph.load(SQLiteStore(path))
-        expanded = _append(loaded, B, C, D)
-        assert to_record(Graph.load(SQLiteStore(path)).snapshot) == to_record(reviewed.snapshot)
-        expanded.save(SQLiteStore(path), overwrite=True)
-        assert to_record(Graph.load(SQLiteStore(path)).snapshot) == to_record(expanded.snapshot)
-        assert to_record(loaded.snapshot) == to_record(reviewed.snapshot)
+def test_sqlite_append(tmp_path):
+    path = tmp_path / "graph.db"
+    graph = _resolve(_extraction(A))
+    (job,) = graph.facts
+    reviewed = graph.add_facts([replace(job, evidence=(Evidence("review"),))])
+    reviewed.save(SQLiteStore(path))
+    loaded = Graph.load(SQLiteStore(path))
+    expanded = _append(loaded, B, C, D)
+    assert to_record(Graph.load(SQLiteStore(path)).snapshot) == to_record(reviewed.snapshot)
+    expanded.save(SQLiteStore(path), overwrite=True)
+    assert to_record(Graph.load(SQLiteStore(path)).snapshot) == to_record(expanded.snapshot)
+    assert to_record(loaded.snapshot) == to_record(reviewed.snapshot)

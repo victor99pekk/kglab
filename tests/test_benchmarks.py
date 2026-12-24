@@ -14,7 +14,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import spacy
 
 from kglab._shared import Document
 from kglab._shared.records import make_chunk
@@ -23,6 +22,7 @@ from kglab._shared.types import PreprocessResult
 from kglab.benchmark_pipeline import Benchmark, BenchmarkResult, BenchmarkRunner
 from kglab.benchmark_pipeline.chunking import runner as chunking_mod
 from kglab.benchmark_pipeline.dedup import runner as dedup_mod
+from kglab.benchmark_pipeline.extraction import runner as extraction_mod
 from kglab.benchmark_pipeline.quality import runner as quality_mod
 from kglab.benchmark_pipeline.rag import runner as rag_mod
 from kglab.data import Data, _benchmarks
@@ -346,6 +346,8 @@ def test_resolution_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 def test_extraction_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import spacy
+
     monkeypatch.setattr(Data, "download", lambda *a, **k: None)
     monkeypatch.setattr("spacy.load", lambda name: spacy.blank("en"))
     gold = tmp_path / "gold.jsonl"
@@ -1000,20 +1002,12 @@ def test_default_baseline_benchmarks_its_actual_recipe(
     offline: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pipeline = Baseline()
-    if not hasattr(pipeline, "local_recipe"):
-        # B08 can be checked out without A07. On integration use the real adapter.
-        monkeypatch.setattr(
-            pipeline,
-            "local_recipe",
-            _recipe(chunker=sentences, extractor=rules, resolver=exact),
-            raising=False,
-        )
 
     def wrong_method(*args: Any, **kwargs: Any) -> None:
         pytest.fail("A local recipe must never load legacy models")
 
     monkeypatch.setattr(chunking_mod, "SemanticChunker", wrong_method)
-    monkeypatch.setattr("spacy.load", wrong_method)
+    monkeypatch.setattr(extraction_mod, "create_entity_method", wrong_method)
     text = "Alice works at Acme."
     chunk_gold = _write(tmp_path / "chunks.jsonl", {"text": text, "chunks": []})
     entity_gold = _write(

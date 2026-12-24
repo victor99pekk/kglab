@@ -38,13 +38,13 @@ def _to_graph_db(json_path, *, backend: str = "neo4j", clear: bool = False, **kw
     Args:
         json_path: Path to ``knowledge_graph.json``.
         backend: Which graph DB to use. Currently only ``"neo4j"`` is supported.
-        clear: If True, wipe the database before uploading.
+        clear: Leave False. Reset the database separately with clear_database().
         **kwargs: Forwarded to the backend constructor (e.g. ``uri``, ``user``,
             ``password`` for Neo4j).
 
     Example::
 
-        exporter.to_graph_db("output/kg.json", backend="neo4j", clear=True)
+        exporter.to_graph_db("output/kg.json", backend="neo4j")
         exporter.to_graph_db("output/kg.json", backend="neo4j",
                              uri="bolt://localhost:7687", user="neo4j", password="secret")
     """

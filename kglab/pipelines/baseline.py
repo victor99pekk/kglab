@@ -29,7 +29,7 @@ from kglab._shared import (
     filter_by_language,
 )
 from kglab._shared.identity import exact_digest
-from kglab._shared.records import Snapshot, from_record, input_digest, to_record
+from kglab._shared.records import Snapshot, input_digest, to_record
 from kglab._shared.stage_config import (
     BuildConfig,
     DocumentRelationConfig,
@@ -53,6 +53,7 @@ from kglab.kg_export.graph_store import (
     SQLiteGraphStore,
     create_graph_store,
 )
+from kglab.kg_export.graph_store.networkx import _embedded_snapshot
 from kglab.kg_export.neo4j.builder import Neo4jGraphBuilder
 from kglab.pipelines._base import Pipeline
 from kglab.pipelines.local_pipeline import Pipeline as LocalPipeline
@@ -176,19 +177,7 @@ def _merge(previous: nx.DiGraph, incoming: nx.DiGraph) -> nx.DiGraph:
 def _saved_snapshot(store: GraphStore, view: nx.DiGraph) -> Snapshot | None:
     """Read the store's checked snapshot, or verify an older node-link projection."""
     snapshot = getattr(store, "snapshot", None)
-    if isinstance(snapshot, Snapshot):
-        return snapshot
-    if "snapshot" not in view.graph:
-        return None
-    snapshot = from_record(Snapshot, view.graph["snapshot"])
-    assert isinstance(snapshot, Snapshot)
-    expected = Graph(snapshot).to_networkx()
-    # NetworkX may consume the id attribute as the node key on JSON load.
-    if expected.adj != view.adj or any(
-        {"id": key, **attrs} != expected.nodes[key] for key, attrs in view.nodes(data=True)
-    ):
-        raise ValueError("Legacy graph disagrees with its snapshot. Rebuild from source")
-    return snapshot
+    return snapshot if isinstance(snapshot, Snapshot) else _embedded_snapshot(view)
 
 
 class Baseline(Pipeline):
@@ -297,14 +286,10 @@ class Baseline(Pipeline):
 
     @property
     def preprocess_summary(self) -> dict[str, Any]:
-        """Serializable snapshot of the preprocessing *parameters*.
+        """Return the legacy settings used by manifests and stage benchmarks.
 
-        The architecture (chunk/dedup methods, cleaning flags) is fixed by
-        ``preprocess()`` and lives in code, not data — so it is not recorded
-        here.  The run manifest and benchmark runners read this dict; the
-        benchmark runners fall back to their own defaults for the architecture.
-        A subclass that overrides ``preprocess()`` may override this property
-        to report a different architecture.
+        The default pipeline exposes its actual stages through local_recipe.
+        Subclasses can declare custom preprocessing methods and settings here.
         """
         return {
             "quality_min_chars": self.quality_min_chars,

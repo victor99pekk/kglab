@@ -15,6 +15,7 @@ from kglab.kg_build.extract.local import rules
 from kglab.kg_build.resolve.local import exact
 from kglab.kg_eval import differences, score
 from kglab.kg_export.graph_store import JSONGraphStore, NetworkXGraphStore
+from kglab.kg_export.neo4j.upload import validate_upload
 from kglab.kg_export.sqlite_store import SQLiteStore
 from kglab.pipelines import Baseline, LocalPipeline, Semantic
 from kglab.pipelines._base import Pipeline as LegacyPipeline
@@ -196,6 +197,9 @@ def test_baseline_reload_append_and_run_isolation(tmp_path):
     assert path.read_bytes() == before and len(store.graph) == 4
     assert {r["id"] for r in result["entities"]} == set(result["graph"].nodes)
     payload = json.loads((out / "knowledge_graph.json").read_text())
+    assert validate_upload(payload) == validate_upload(to_record(result["snapshot"]))
+    with pytest.raises(ValueError):
+        validate_upload({**payload, "triples": payload["triples"][:-1]})
     facts = [t for t in payload["triples"] if t["predicate"] == "works_at"]
     names = {
         n["id"]: n["name"] for n in payload["entities"] if n["type"] not in ("Chunk", "Document")
@@ -251,6 +255,11 @@ def test_custom_preprocess_preserves_document_ids_and_full_legacy_lists(tmp_path
     assert result["extra"] == {"fixture": "Bob"}
     assert "doc:Bob" not in prior.graph
     payload = json.loads((tmp_path / "two" / "knowledge_graph.json").read_text())
+    _, rows = validate_upload(payload)
+    assert {row["source_chunk_id"] for row in rows if row["predicate"] == "works_at"} == {
+        "chunk:Alice",
+        "chunk:Bob",
+    }
     assert {e["id"] for e in payload["entities"]} == set(result["graph"])
     assert {t["object"] for t in payload["triples"] if t["predicate"] == "part_of"} == {
         "doc:Alice",
