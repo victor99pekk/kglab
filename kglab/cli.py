@@ -1,114 +1,138 @@
-"""Command-line entry point for KGLab."""
+"""Offline commands over the public KGLab API."""
 
 import argparse
+import sys
+from contextlib import suppress
 from pathlib import Path
 
-from dotenv import load_dotenv
+import yaml
 
-from kglab._shared.run_manifest import next_run_dir
+from kglab import Graph, Mention, Pipeline, datasets
 from kglab.benchmark_pipeline import BenchmarkRunner, ExperimentConfig
-from kglab.kg_eval import evaluate_kg
-from kglab.pipelines import PIPELINE_REGISTRY
+from kglab.benchmark_pipeline.paired import compare
+
+_MIGRATION = (
+    "For direct runs use 'kg-gen build --input FILE --output GRAPH.json'. "
+    "Move --variant and --ontology to an experiment YAML file. "
+    "Use the Python upload API separately for Neo4j. Database clearing is unsupported."
+)
 
 
-def _resolve_output_dir(output_arg: Path | None) -> Path:
-    """Resolve the output directory for a pipeline run.
-
-    If ``--output`` is explicitly provided, use it as-is (backward compatible).
-    Otherwise, auto-increment under ``generated_KGs/KG_0``, ``generated_KGs/KG_1``, …
-    """
-    if output_arg is not None:
-        return output_arg.resolve()
-    return next_run_dir("generated_KGs").resolve()
-
-
-def main(argv: list[str] | None = None) -> None:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
+        prog="kg-gen",
+        description="Build and compare knowledge graphs locally. Use fresh output paths.",
+        epilog=_MIGRATION,
         allow_abbrev=False,
-        description="KGLab — build and evaluate knowledge graphs",
     )
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument(
+    parser.add_argument(
         "--experiment",
         "-e",
         type=Path,
-        default=None,
-        help="Path to an experiment YAML config file. When provided, runs the "
-        "full benchmark pipeline and writes a results_summary.json.",
+        metavar="FILE",
+        help="Run YAML with input.paths or the tiny dataset. Paths are relative to FILE. Choose an unused output.dir.",
     )
-    source.add_argument(
-        "--input",
-        "-i",
-        type=Path,
-        nargs="+",
-        help="Input data paths for a direct pipeline run.",
-    )
-    parser.add_argument(
-        "--output",
-        "-o",
-        type=Path,
-        default=None,
-        help="Output directory.  When omitted, auto-increments under "
-        "generated_KGs/ (KG_0, KG_1, …).  Ignored when --experiment is used.",
-    )
-    parser.add_argument(
-        "--variant",
-        default="surface",
-        choices=list(PIPELINE_REGISTRY.keys()),
-        help="Pipeline variant to run (ignored when --experiment is used).",
-    )
-    parser.add_argument(
-        "--ontology",
-        type=Path,
-        default=None,
-        help="Path to ontology YAML (default: packaged ontology).",
-    )
-    parser.add_argument(
-        "--neo4j",
-        action="store_true",
-        default=False,
-        help="Stream the KG directly into Neo4j while building (no in-memory graph).",
-    )
-    parser.add_argument(
-        "--clear-neo4j",
-        action="store_true",
-        default=False,
-        help="Wipe the Neo4j database before streaming (requires --neo4j).",
-    )
-    args = parser.parse_args(argv)
-    if args.clear_neo4j and not args.neo4j:
-        parser.error("--clear-neo4j requires --neo4j")
+    commands = parser.add_subparsers(dest="command")
+    for name, description in (
+        ("build", "Build a JSON snapshot from local documents."),
+        ("add", "Add documents to a snapshot and save a new one."),
+        ("export", "Export a JSON snapshot as GraphML."),
+        ("benchmark", "Compare exact resolution with per_occurrence (one entity per mention)."),
+    ):
+        command = commands.add_parser(
+            name, help=description, description=description, allow_abbrev=False
+        )
+        if name in ("add", "export"):
+            command.add_argument("--graph", type=Path, required=True, help="Input JSON snapshot.")
+        if name in ("build", "add"):
+            command.add_argument("--input", "-i", type=Path, nargs="+", required=True)
+        if name == "benchmark":
+            command.add_argument("--dataset", choices=["tiny"], required=True)
+        command.add_argument(
+            "--output",
+            "-o",
+            type=Path,
+            required=True,
+            help="New GraphML file." if name == "export" else "New JSON file.",
+        )
+    return parser
 
-    load_dotenv(dotenv_path=Path.cwd() / ".env")
-    if args.experiment:
-        config = ExperimentConfig.from_yaml(args.experiment)
-        runner = BenchmarkRunner.from_config(config)
+
+def _per_occurrence(mentions: tuple[Mention, ...]) -> dict[str, str]:
+    return {mention.id: f"entity:{mention.id}" for mention in mentions}
+
+
+def _experiment(path: Path) -> None:
+    config = ExperimentConfig.from_yaml(path)
+    runner = BenchmarkRunner.from_config(config)
+    # The legacy runner replaces existing artifacts. Reserve a fresh directory
+    # before it starts, including when another process runs the same experiment.
+    out = config.output_dir
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise FileExistsError(f"{out} already exists. Choose a new output.dir") from exc
+    try:
         runner.run()
+    except BaseException:
+        # Baseline finishes its manifest before the runner evaluates the graph.
+        (out / "run_manifest.yaml").unlink(missing_ok=True)
+        with suppress(OSError):
+            out.rmdir()  # only if empty
+        raise
 
-        if args.neo4j:
-            runner.pipeline.upload_to_neo4j(clear=args.clear_neo4j)
+
+def _run(args: argparse.Namespace) -> None:
+    if args.experiment:
+        _experiment(args.experiment)
+        return
+    if args.output.exists() or args.output.is_symlink():
+        raise FileExistsError(f"{args.output} already exists. Choose a new --output path")
+    if args.command == "export":
+        Graph.load(args.graph).export(args.output)
         return
 
-    # ── Direct pipeline mode (backward compatible) ─────────────
-    pipeline_cls = PIPELINE_REGISTRY[args.variant]
-    pipeline_kwargs: dict = {}
-    if args.ontology:
-        pipeline_kwargs["ontology_path"] = str(args.ontology)
-    if args.neo4j:
-        # Stream the KG directly into Neo4j during the build — no in-memory
-        # graph, and the returned graph_store is a live Neo4jGraphStore.
-        pipeline_kwargs["graph_store_backend"] = "neo4j"
-        pipeline_kwargs["graph_store_options"] = {"clear": args.clear_neo4j}
+    local = Pipeline.local()
+    if args.command == "benchmark":
+        report = compare(
+            {"exact": local, "per_occurrence": local.replace(resolver=_per_occurrence)},
+            dataset=datasets.tiny(),
+        )
+        if any(result["status"] != "ok" for result in report.results.values()):
+            raise RuntimeError(report.summary())
+        report.save(args.output)
+        print(report.summary())
+        return
 
-    output_dir = _resolve_output_dir(args.output)
-    pipeline = pipeline_cls(**pipeline_kwargs)
-    kg = pipeline.execute(
-        input_paths=[str(p) for p in args.input],
-        output_dir=str(output_dir),
-    )
+    documents = datasets.from_paths(args.input).documents
+    if args.command == "add":
+        graph = local.add(Graph.load(args.graph), documents=documents)
+    else:
+        graph = local.build(documents)
+    graph.save(args.output)
 
-    # Evaluation is external to the pipeline — score the built KG here.
-    evaluate_kg(kg, output_dir=output_dir)
+
+def main(argv: list[str] | None = None) -> None:
+    parser = _parser()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0].split("=")[0] in {
+        "--input",
+        "-i",
+        "--output",
+        "-o",
+        "--variant",
+        "--ontology",
+        "--neo4j",
+        "--clear-neo4j",
+    }:
+        parser.error(_MIGRATION)
+    args = parser.parse_args(argv)
+    if bool(args.command) == bool(args.experiment):
+        parser.error("Choose one command or --experiment FILE")
+    try:
+        _run(args)
+    except (OSError, ValueError, TypeError, ImportError, RuntimeError, yaml.YAMLError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
 
 
 if __name__ == "__main__":

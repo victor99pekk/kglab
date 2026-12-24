@@ -5,7 +5,7 @@ SHELL   := /bin/bash
 # ═══════════════════════════════════════════════════════════
 
 INPUT      ?=
-OUTPUT     ?=
+OUTPUT     ?= graph.json
 VARIANT    ?= surface
 NEO4J      ?= 0
 CLEAR_NEO4J ?= 0
@@ -27,7 +27,7 @@ WIKI_EXCLUDE_NS   ?= Help:,Template:
 COMMA := ,
 WIKI_SEED_ARG = $(if $(WIKI_SEED),$(COMMA) seed=$(WIKI_SEED),)
 
-GRAPH         ?= kg/001_baseline
+GRAPH         ?=
 GRAPH_PATH    ?=
 
 WIKIMEDIA_TOPIC_EXP       ?= experiments/ML_models/002_wikimedia_article_topic
@@ -45,7 +45,7 @@ WIKIMEDIA_TOPIC_SUMMARY   := $(WIKIMEDIA_TOPIC_ARTIFACTS)/prepared/summary.json
 
 ## help: Show available targets and their descriptions
 help:
-	@echo "Usage: make <target> [INPUT=...] [OUTPUT=...] [VARIANT=surface|semantic] [EXP=...] [WIKI_COUNT=20]"
+	@echo "Usage: make <target> [INPUT=...] [OUTPUT=...] [EXP=...] [WIKI_COUNT=20]"
 	@echo ""
 	@echo "── Setup ────────────────────────────────────────────"
 	@echo "   install           Sync locked core dependencies with uv"
@@ -63,17 +63,9 @@ help:
 	@echo "   wikimedia-topic-labels-prepare   Normalize labels and create QID splits"
 	@echo ""
 	@echo "── Pipeline ─────────────────────────────────────────"
-	@echo "   build-kg          Run the full pipeline (preprocess → build KG → evaluate → export)"
-	@echo "   experiment        Run an experiment from a YAML config (set EXP= path)"
+	@echo "   build-kg          Build a local JSON snapshot (default OUTPUT=graph.json)"
+	@echo "   experiment        Run experiments/$(EXP)/config.yaml (set EXP to change it)"
 	@echo "   neo4j-upload      Upload an existing knowledge_graph.json to Neo4j without clearing the database"
-	@echo ""
-	@echo "── Neo4j ────────────────────────────────────────────"
-	@echo "   make build-kg INPUT=corpus/ NEO4J=1              # stream the KG directly into Neo4j while building"
-	@echo "   make build-kg INPUT=corpus/ NEO4J=1 CLEAR_NEO4J=1  # wipe Neo4j first, then stream"
-	@echo ""
-	@echo "── Pipeline Variants ────────────────────────────────"
-	@echo "   surface           Fast: spaCy sm + string matching resolution"
-	@echo "   semantic          Deep: spaCy lg + embedding-based resolution"
 	@echo ""
 	@echo "── Dev ──────────────────────────────────────────────"
 	@echo "   test              Run the test suite"
@@ -81,11 +73,9 @@ help:
 	@echo "── Quick Start ──────────────────────────────────────"
 	@echo "   make install                                   # one-time setup"
 	@echo "   make test                                      # verify everything works"
-	@echo "   make build-kg INPUT=corpus/                    # baseline pipeline (default)"
-	@echo "   make build-kg INPUT=corpus/ VARIANT=semantic   # semantic pipeline (recommended)"
-	@echo "   make build-kg INPUT=corpus/ NEO4J=1            # stream directly into Neo4j"
+	@echo "   make build-kg INPUT=corpus/ OUTPUT=base.json   # local graph"
 	@echo "   make experiment                                # baseline experiment (001)"
-	@echo "   make neo4j-upload GRAPH_PATH=generated_KGs/KG_0/knowledge_graph.json"
+	@echo "   make neo4j-upload GRAPH_PATH=base.json"
 	@echo "   make download-wikipedia WIKI_COUNT=50          # download 50 articles"
 	@echo "   make wikipedia-full WIKI_COUNT=50              # download and enrich with live hyperlinks"
 
@@ -105,25 +95,27 @@ clean:
 # Pipeline
 # ═══════════════════════════════════════════════════════════
 
-## build-kg: Run the full pipeline (preprocess → build KG → evaluate → export)
+## build-kg: Build a local JSON snapshot (default OUTPUT=graph.json)
+build-kg: export INPUT := $(INPUT)
+build-kg: export OUTPUT := $(OUTPUT)
 build-kg:
-	@test -n "$(INPUT)" || { echo "Set INPUT to a corpus path." >&2; exit 2; }
-	@neo4j_flag=""; clear_flag=""; output_flag=""; \
-	if [ "$(NEO4J)" = "1" ]; then neo4j_flag="--neo4j"; fi; \
-	if [ "$(CLEAR_NEO4J)" = "1" ]; then clear_flag="--clear-neo4j"; fi; \
-	if [ -n "$(OUTPUT)" ]; then output_flag="-o $(OUTPUT)"; fi; \
-	uv run $(if $(filter 1,$(NEO4J)),--extra neo4j) python main.py -i "$(INPUT)" $$output_flag --variant $(VARIANT) $$neo4j_flag $$clear_flag
+	@test -n "$$INPUT" || { echo "Set INPUT to a corpus path." >&2; exit 2; }
+	@test "$(NEO4J)" = 0 && test "$(CLEAR_NEO4J)" = 0 || { echo "Use neo4j-upload separately. Clearing is unsupported." >&2; exit 2; }
+	@case "$(VARIANT)" in surface|baseline) ;; *) echo "Use an experiment YAML file for other variants." >&2; exit 2 ;; esac
+	uv run --locked kg-gen build --input "$$INPUT" --output "$$OUTPUT"
 
-## experiment: Run an experiment from a YAML config file (EXP relative to experiments/)
+## experiment: Run experiments/$(EXP)/config.yaml
+experiment: export CONFIG = experiments/$(EXP)/config.yaml
 experiment:
-	uv run python main.py --experiment experiments/$(EXP)/config.yaml
+	uv run --locked kg-gen --experiment "$$CONFIG"
 
 ## neo4j-upload: Upload a knowledge_graph.json to Neo4j without clearing the database
 ##   make neo4j-upload GRAPH=kg/002_llm                  # experiments/kg/002_llm/results/
 ##   make neo4j-upload GRAPH_PATH=/tmp/polygraph_test/knowledge_graph.json   # arbitrary path
-neo4j-upload: export UPLOAD_PATH = $(if $(GRAPH_PATH),$(GRAPH_PATH),experiments/$(GRAPH)/results/knowledge_graph.json)
+neo4j-upload: export UPLOAD_PATH = $(if $(GRAPH_PATH),$(GRAPH_PATH),$(if $(GRAPH),experiments/$(GRAPH)/results/knowledge_graph.json))
 neo4j-upload:
-	uv run --extra neo4j python -c "import os; from dotenv import load_dotenv; from kglab.kg_export.neo4j.upload import upload_graph; load_dotenv(); upload_graph(os.environ['UPLOAD_PATH'], clear=False)"
+	@test -n "$$UPLOAD_PATH" || { echo "Set GRAPH_PATH to a graph JSON file or GRAPH to an experiment." >&2; exit 2; }
+	uv run --locked --extra neo4j python -c "import os; from kglab.kg_export.neo4j.upload import upload_graph; upload_graph(os.environ['UPLOAD_PATH'], clear=False)"
 
 # ═══════════════════════════════════════════════════════════
 # Dev
@@ -131,7 +123,7 @@ neo4j-upload:
 
 ## test: Run the test suite
 test:
-	uv run --extra dev --extra neo4j pytest tests/ -v
+	uv run --locked --extra dev python -m pytest tests/ -v
 
 ## download-wikipedia: Download Wikipedia articles as KGLab JSONL
 ##   make download-wikipedia WIKI_STRATEGY=degree WIKI_COUNT=20 WIKI_TARGET_DEGREE=3.0
