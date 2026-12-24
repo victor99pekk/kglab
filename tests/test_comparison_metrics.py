@@ -547,3 +547,15 @@ def test_overall_score_exists_only_in_the_named_legacy_mode(tmp_path):
     assert saved["overall_score"] == legacy["overall_score"]
     assert saved["overall_score_mode"] == "legacy_heuristic"
     assert "overall_score" not in evaluate_kg(kg, legacy_overall_score=False)
+
+
+@pytest.mark.parametrize("field", ["source", "url"])
+def test_provenance_change_is_visible_without_revealing_urls(field):
+    doc = Document("Alice works at Acme.", doc_id="A", source="feed")
+    url = "https://example.test/changed"
+    other = replace(doc, source=url) if field == "source" else replace(doc, metadata={"url": url})
+    (record,) = differences(_build((doc,)), _build((other,)))
+    assert record["kind"] == "source_changed"
+    assert record["changed"] == [field]
+    assert record["before"]["source"] == record["after"]["source"] == "A"
+    assert url not in json.dumps(record)

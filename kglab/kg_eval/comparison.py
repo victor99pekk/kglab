@@ -68,6 +68,7 @@ __all__ = ["score", "differences"]
 
 _KINDS = (
     "document_changed",
+    "source_changed",
     "span_changed",
     "merge",
     "split",
@@ -512,6 +513,7 @@ def differences(before: Snapshot, after: Snapshot) -> list[dict[str, Any]]:
     ``after``. Offsets refer to the snapshot of that side. The kinds, in output order:
 
     - ``document_changed``: one ID has different text. ``before`` and ``after`` are revisions.
+    - ``source_changed`` lists which source fields changed without copying their values.
     - ``span_changed``: an occurrence has other boundaries or another type.
     - ``merge`` and ``split``: entities that share occurrences with several entities on
       the other side. The parts list the occurrences that moved.
@@ -540,6 +542,24 @@ def differences(before: Snapshot, after: Snapshot) -> list[dict[str, Any]]:
 
 def _source_changes(alignment: _Alignment) -> Iterator[dict[str, Any]]:
     old, new = alignment.before, alignment.after
+    for key, previous in old.documents.items():
+        current = new.documents.get(key)
+        if current is None:
+            continue
+        fields = []
+        if previous.source != current.source:
+            fields.append("source")
+        if previous.metadata.get("url") != current.metadata.get("url"):
+            fields.append("url")
+        if fields:
+            yield _record(
+                "source_changed",
+                False,
+                f"Source details changed for document {key} ({', '.join(fields)})",
+                {"source": key},
+                {"source": key},
+                changed=fields,
+            )
     for key in sorted(alignment.changed):
         yield _record(
             "document_changed",
