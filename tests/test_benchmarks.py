@@ -18,7 +18,7 @@ import spacy
 
 from kglab._shared import Document
 from kglab._shared.records import make_chunk
-from kglab._shared.stage_config import ExtractionConfig
+from kglab._shared.stage_config import ExtractionConfig, ResolutionConfig
 from kglab._shared.types import PreprocessResult
 from kglab.benchmark_pipeline import Benchmark, BenchmarkResult, BenchmarkRunner
 from kglab.benchmark_pipeline.chunking import runner as chunking_mod
@@ -260,7 +260,8 @@ def test_unknown_methods_are_unsupported_instead_of_guessed(offline: None, tmp_p
         assert "custom: unsupported" in str(result) and "* =" not in str(result)
 
     result = Benchmark.Chunking().run(
-        {"incomplete": Incomplete(), "contradiction": Contradiction()}, max_records=1
+        {"incomplete": Incomplete(), "contradiction": Contradiction(extraction=ExtractionConfig())},
+        max_records=1,
     )
     assert "chunk_overlap_tokens" in result["incomplete"]["reason"]
     assert "runs 'semantic'" in result["contradiction"]["reason"]
@@ -331,7 +332,9 @@ def test_resolution_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path:
         + "\n",
         encoding="utf-8",
     )
-    result = Benchmark.Resolution(dataset=gold).run(pipelines={"string": Baseline()})
+    result = Benchmark.Resolution(dataset=gold).run(
+        pipelines={"string": Baseline(resolution=ResolutionConfig())}
+    )
     metrics = result["string"]
     assert metrics["method"] == "string"
     assert metrics["precision"] >= 0.0
@@ -359,7 +362,9 @@ def test_extraction_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path:
         + "\n",
         encoding="utf-8",
     )
-    result = Benchmark.Extraction(dataset=gold).run(pipelines={"surface": Baseline()})
+    result = Benchmark.Extraction(dataset=gold).run(
+        pipelines={"surface": Baseline(extraction=ExtractionConfig())}
+    )
     metrics = result["surface"]
     assert "precision" in metrics and "recall" in metrics and "f1" in metrics
     assert metrics["entity_method"] == "spacy"
@@ -441,7 +446,7 @@ def test_resolution_keeps_two_namesakes_apart(offline: None, tmp_path: Path) -> 
         {
             "separate": _recipe(resolver=separate),
             "exact": _recipe(resolver=exact),
-            "old": Baseline(),
+            "old": Baseline(resolution=ResolutionConfig()),
         }
     )
     assert [m.name for m in seen] == ["Alex Kim", "Acme", "Alex Kim", "Beta"]
@@ -463,7 +468,7 @@ def test_resolution_name_gold_keeps_namesakes_and_refuses_callables(
         {"names": ["Alex Kim"], "cluster_id": 2},
     )
     result = Benchmark.Resolution(dataset=gold).run(
-        {"old": Baseline(), "exact": _recipe(resolver=exact)}
+        {"old": Baseline(resolution=ResolutionConfig()), "exact": _recipe(resolver=exact)}
     )
     assert (result["old"]["n_samples"], result["old"]["precision"]) == (2, 0.5)
     assert "only has names" in result["exact"]["reason"]
@@ -504,7 +509,10 @@ def test_dedup_and_quality_use_the_settings_of_the_pipeline(offline: None, tmp_p
 
     texts = _write(tmp_path / "texts.jsonl", {"text": text, "label": "keep"})
     result = Benchmark.Quality(dataset=texts).run(
-        {"strict": Baseline(), "loose": Baseline(quality_min_chars=10, quality_min_words=5)}
+        {
+            "strict": Baseline(extraction=ExtractionConfig()),
+            "loose": Baseline(quality_min_chars=10, quality_min_words=5),
+        }
     )
     assert (result["strict"]["accuracy"], result["loose"]["accuracy"]) == (0.0, 1.0)
 
@@ -986,3 +994,64 @@ def test_stage_result_is_thin_not_a_dict() -> None:
     result = StageResult(stage="quality", results={"x": {"accuracy": 1.0}})
     assert not hasattr(result, "values")
     assert not hasattr(result, "items")
+
+
+def test_default_baseline_benchmarks_its_actual_recipe(
+    offline: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = Baseline()
+    if not hasattr(pipeline, "local_recipe"):
+        # B08 can be checked out without A07. On integration use the real adapter.
+        monkeypatch.setattr(
+            pipeline,
+            "local_recipe",
+            _recipe(chunker=sentences, extractor=rules, resolver=exact),
+            raising=False,
+        )
+
+    def wrong_method(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A local recipe must never load legacy models")
+
+    monkeypatch.setattr(chunking_mod, "SemanticChunker", wrong_method)
+    monkeypatch.setattr("spacy.load", wrong_method)
+    text = "Alice works at Acme."
+    chunk_gold = _write(tmp_path / "chunks.jsonl", {"text": text, "chunks": []})
+    entity_gold = _write(
+        tmp_path / "entities.jsonl",
+        {
+            "text": text,
+            "entities": [
+                {"name": "Alice", "type": "PERSON", "start": 0, "end": 5},
+                {"name": "Acme", "type": "ORG", "start": 15, "end": 19},
+            ],
+        },
+    )
+    quality_gold = _write(tmp_path / "quality.jsonl", {"text": text, "label": "keep"})
+    pair_gold = _write(
+        tmp_path / "pairs.jsonl", {"text_a": text, "text_b": text, "label": "duplicate"}
+    )
+    variants = {"local": pipeline}
+    chunking = Benchmark.Chunking(dataset=chunk_gold).run(variants)["local"]
+    extraction = Benchmark.Extraction(dataset=entity_gold).run(variants)["local"]
+    resolution = Benchmark.Resolution(dataset=_namesake_gold(tmp_path)).run(variants)["local"]
+    assert chunking["method"].endswith(".sentences")
+    assert extraction["entity_method"].endswith(".rules") and extraction["f1"] == 1.0
+    assert resolution["method"].endswith(".exact")
+    assert Benchmark.Quality(dataset=quality_gold).run(variants)["local"]["status"] == "unsupported"
+    assert Benchmark.Dedup(dataset=pair_gold).run(variants)["local"]["status"] == "unsupported"
+
+
+def test_resolution_does_not_guess_when_preprocessing_is_custom(
+    offline: None, tmp_path: Path
+) -> None:
+    class CustomInputs(Baseline):
+        @property
+        def local_recipe(self) -> Any:
+            return _recipe(resolver=exact)
+
+        def preprocess(self) -> list[Document]:
+            return []
+
+    result = Benchmark.Resolution(dataset=_namesake_gold(tmp_path)).run({"custom": CustomInputs()})
+    assert result["custom"].keys() == {"status", "reason"}
+    assert result["custom"]["status"] == "unsupported"

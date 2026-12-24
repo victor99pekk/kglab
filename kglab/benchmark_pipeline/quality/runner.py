@@ -110,6 +110,9 @@ class QualityFilterRunner:
                     "quality filter is unknown"
                 )
                 continue
+            if getattr(pipeline, "local_recipe", None) is not None:
+                results[name] = unsupported("The local recipe runs no quality filter")
+                continue
             settings = vars(pipeline)
             min_chars, min_words = settings["quality_min_chars"], settings["quality_min_words"]
             t0 = time.perf_counter()

@@ -244,6 +244,11 @@ def _resolution_method(pipeline: Any, gold: _Gold) -> tuple[Any, float | None, d
             f"{type(pipeline).__name__} has no resolver callable and does not run "
             "Baseline.build_kg(), so its resolution method is unknown"
         )
+    if getattr(pipeline, "local_recipe", None) is not None:
+        raise UnsupportedStageError(
+            "Custom preprocessing may return documents or pre-extracted records, which use "
+            "different resolvers. Supply a resolver callable to benchmark it."
+        )
     config = pipeline.resolution or ResolutionConfig.from_dict(pipeline._config.get("resolution"))
     return config.method, config.threshold, dict(config.options)
 

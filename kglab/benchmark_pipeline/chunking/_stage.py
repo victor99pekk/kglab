@@ -30,6 +30,13 @@ def unsupported(reason: object) -> dict[str, Any]:
 
 def stage_callable(pipeline: Any, field: str) -> Callable[..., Any] | None:
     """Return the pipeline's own callable for a recipe field, if it has one."""
+    recipe = getattr(pipeline, "local_recipe", None)
+    if (
+        recipe is not None
+        and runs_baseline(pipeline, "preprocess")
+        and runs_baseline(pipeline, "build_kg")
+    ):
+        pipeline = recipe
     stage = getattr(pipeline, field, None)
     return stage if callable(stage) else None
 
@@ -48,6 +55,8 @@ def preprocess_method(
     declared = summary.get(key)
     name = type(pipeline).__name__
     if runs_baseline(pipeline, "preprocess"):
+        if getattr(pipeline, "local_recipe", None) is not None:
+            raise UnsupportedStageError(f"The local recipe does not run the legacy {key} stage")
         if declared not in (None, baseline_method):
             raise UnsupportedStageError(
                 f"{name} declares {key}={declared!r}, but its inherited preprocess() runs "
