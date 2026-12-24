@@ -20,17 +20,26 @@ class QualityEvaluator(BaseEvaluator):
     Evaluates KG quality against metrics from the Problem Description:
     completeness, consistency, duplication level, missing information,
     format errors, labeling quality, and reusability.
+
+    These heuristics describe the shape of a graph. They do not say whether its facts
+    are true. Use :func:`kglab.kg_eval.score` with labels for that.
     """
 
-    def __init__(self, ontology_path: Path | None = None) -> None:
+    def __init__(
+        self, ontology_path: Path | None = None, *, legacy_overall_score: bool = False
+    ) -> None:
         """Initialize with optional ontology for schema-aware metrics.
 
         Args:
             ontology_path: Path to an ontology YAML file (e.g.,
                 ``configs/default_ontology.yaml``). When provided, enables
                 schema completeness and attribute completeness checks.
+            legacy_overall_score: Also report the historical ``overall_score``, an
+                unweighted mean of the heuristics that is not a measure of correctness.
+                The report then has ``overall_score_mode="legacy_heuristic"``.
         """
         self.ontology_path = ontology_path
+        self.legacy_overall_score = legacy_overall_score
         self._ontology: dict[str, Any] | None = None
 
     @property
@@ -65,8 +74,8 @@ class QualityEvaluator(BaseEvaluator):
         entities: list[dict[str, Any]],
         triples: list[tuple[str, str, str, str]],
     ) -> dict[str, Any]:
-        """Compute all quality metrics for a graph."""
-        return {
+        """Compute all descriptive quality metrics for a graph."""
+        report = {
             "num_nodes": graph.number_of_nodes(),
             "num_edges": graph.number_of_edges(),
             "num_triples": len(triples),
@@ -79,8 +88,11 @@ class QualityEvaluator(BaseEvaluator):
             **self.reusability_score(graph, entities, triples),
             **self.schema_completeness(entities, triples),
             **self.syntactic_accuracy(entities, triples),
-            "overall_score": self._overall_score(graph, entities, triples),
         }
+        if self.legacy_overall_score:
+            report["overall_score"] = self._overall_score(graph, entities, triples)
+            report["overall_score_mode"] = "legacy_heuristic"
+        return report
 
     # ── Individual Metrics ──
 

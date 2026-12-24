@@ -1,6 +1,12 @@
 """KG Evaluation: measure quality, structure, coverage.
 
-Function API:
+Snapshot API, for the actual entities and facts:
+    from kglab.kg_eval import score, differences
+
+    report = score(snapshot, labels)       # counts, precision, recall, F1 and the errors
+    changes = differences(before, after)   # merges, splits, changed facts and evidence
+
+Function API for graph dicts (descriptive heuristics, not correctness):
     from kglab.kg_eval import metrics, structural, evaluate_kg
 
     report = metrics.evaluate(graph, entities, triples)
@@ -17,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from kglab.kg_eval._base import BaseEvaluator
+from kglab.kg_eval.comparison import differences, score
 from kglab.kg_eval.metrics import AccuracyEvaluator, QualityEvaluator
 from kglab.kg_eval.structural import StructuralAuditor
 from kglab.kg_export.graph_store import Neo4jGraphStore
@@ -24,8 +31,8 @@ from kglab.kg_export.graph_store import Neo4jGraphStore
 # ── Function API ────────────────────────────────────────────────
 
 metrics = SimpleNamespace()
-metrics.evaluate = lambda graph, entities, triples: (
-    QualityEvaluator().evaluate(graph, entities, triples)
+metrics.evaluate = lambda graph, entities, triples, *, legacy_overall_score=False: (
+    QualityEvaluator(legacy_overall_score=legacy_overall_score).evaluate(graph, entities, triples)
 )
 metrics.completeness = lambda entities: QualityEvaluator().completeness(entities)
 
@@ -39,6 +46,8 @@ def evaluate_kg(
     kg: dict[str, Any] | None,
     output_dir: str | Path | None = None,
     llm_client: Any = None,
+    *,
+    legacy_overall_score: bool = True,
 ) -> dict[str, Any]:
     """Evaluate a built KG — the standalone replacement for ``Pipeline.evaluate``.
 
@@ -55,6 +64,9 @@ def evaluate_kg(
             by ``Pipeline.execute`` / ``build_kg``).
         output_dir: If given, write ``metrics.json`` here.
         llm_client: Optional ``(prompt: str) -> str`` callable for accuracy eval.
+        legacy_overall_score: Keep the historical ``overall_score``, marked with
+            ``overall_score_mode="legacy_heuristic"``. The CLI and ``BenchmarkResult``
+            still read it from ``metrics.json``. It does not measure correctness.
 
     Returns:
         The evaluation report dict.
@@ -73,7 +85,9 @@ def evaluate_kg(
 
     if graph is not None:
         report: dict[str, Any] = {}
-        report.update(metrics.evaluate(graph, entities, triples))
+        report.update(
+            metrics.evaluate(graph, entities, triples, legacy_overall_score=legacy_overall_score)
+        )
         report["structural_audit"] = structural.run(graph, entities, triples)
         report["num_entities"] = len(entities)
         if llm_client is not None:
@@ -104,7 +118,9 @@ __all__ = [
     "BaseEvaluator",
     "QualityEvaluator",
     "StructuralAuditor",
+    "differences",
     "evaluate_kg",
     "metrics",
+    "score",
     "structural",
 ]
