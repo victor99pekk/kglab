@@ -1,7 +1,8 @@
 """Deduplication benchmark — compare pipeline dedup quality against gold pairs.
 
-Each pipeline is run on the gold dataset and its dedup decisions are scored
-against known duplicate / non-duplicate labels.
+The document dedup method that each pipeline really runs decides every gold pair, and
+the decisions are scored against known duplicate / non-duplicate labels. A pipeline whose
+method is unknown is reported as unsupported.
 
 Gold dataset format (JSONL)::
 
@@ -18,18 +19,21 @@ from typing import Any
 
 from kglab._shared import Document
 from kglab.benchmark_pipeline._bundled import bundled_data_dir
+from kglab.benchmark_pipeline.chunking._stage import (
+    UnsupportedStageError,
+    preprocess_method,
+    required,
+    unsupported,
+)
 from kglab.benchmark_pipeline.report import StageResult
 from kglab.data import Data
 from kglab.pipelines import Pipeline
+from kglab.pipelines.baseline import _DEFAULT_DEDUP_METHOD
 from kglab.preprocess.dedup import Deduplicator, GlobalDeduplicator
 
 #: Default location for the gold dedup dataset when no ``dataset`` is passed —
 #: the file bundled with the library (no cwd or repo-layout assumptions).
 _DEFAULT_DATASET = str(bundled_data_dir() / "dedup_gold.jsonl")
-
-#: Fallback dedup knobs when a pipeline exposes no preprocessing summary.
-_DEFAULT_METHOD = "layered"
-_DEFAULT_THRESHOLD = 0.85
 
 #: Default sentence-encoder model used by semantic/layered dedup.
 _DEFAULT_SEMANTIC_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
@@ -94,7 +98,8 @@ class DedupRunner:
         Returns:
             A ``StageResult`` wrapping ``{pipeline_name: {method, threshold,
             precision, recall, f1, runtime_seconds}}`` — one entry per
-            pipeline, keyed by the name given in ``pipelines``.
+            pipeline, keyed by the name given in ``pipelines``. An unsupported
+            pipeline has only ``status`` and ``reason``.
         """
         Data.download("bench_dedup", path=str(self.dataset))
         gold = _load_gold(self.dataset)
@@ -102,7 +107,11 @@ class DedupRunner:
 
         results: dict[str, Any] = {}
         for name, pipeline in pipelines.items():
-            method, threshold = _dedup_config(pipeline)
+            try:
+                method, threshold, source = _dedup_config(pipeline)
+            except UnsupportedStageError as reason:
+                results[name] = unsupported(reason)
+                continue
             t0 = time.perf_counter()
             y_true = [record["label"] for record in gold]
             if method == "exact":
@@ -114,9 +123,11 @@ class DedupRunner:
                 # One batched MinHash-LSH pass over all texts (matches how
                 # the pipeline dedups a whole corpus) instead of per-pair runs.
                 clusters = _dedup_clusters(texts, method, threshold)
+                cluster_of = {text: i for i, cluster in enumerate(clusters) for text in cluster}
                 y_pred = [
                     "duplicate"
-                    if any(r["text_a"] in c and r["text_b"] in c for c in clusters)
+                    if r["text_a"] == r["text_b"]
+                    or cluster_of.get(r["text_a"], -1) == cluster_of.get(r["text_b"], -2)
                     else "not_duplicate"
                     for r in gold
                 ]
@@ -124,8 +135,10 @@ class DedupRunner:
                 y_pred = [_predict_pair(r["text_a"], r["text_b"], method, threshold) for r in gold]
             elapsed_s = time.perf_counter() - t0
 
-            metrics = _score(y_true, y_pred)
+            metrics: dict[str, Any] = {**_score(y_true, y_pred)}
+            metrics["status"] = "scored"
             metrics["method"] = method
+            metrics["method_source"] = source
             metrics["threshold"] = threshold
             metrics["runtime_seconds"] = round(elapsed_s, 4)
             metrics["n_samples"] = len(gold)
@@ -178,25 +191,18 @@ def _load_gold(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _dedup_config(pipeline: Pipeline) -> tuple[str, float]:
-    """Read the dedup method/threshold from a pipeline's preprocessing knobs.
+def _dedup_config(pipeline: Pipeline) -> tuple[str, float, str]:
+    """Return the document dedup method, its threshold and how the method is known.
 
-    Falls back to library defaults when the pipeline has no
-    ``preprocess_summary`` (e.g. fully custom ``Pipeline`` subclasses that
-    override ``preprocess()``).
-
-    Args:
-        pipeline: The pipeline instance to inspect.
-
-    Returns:
-        ``(method, threshold)`` used by the document dedup stage.
+    Raises:
+        UnsupportedStageError: If the pipeline has its own ``preprocess`` and does not
+            declare ``doc_dedup_method`` and ``doc_dedup_threshold``.
     """
-    summary = getattr(pipeline, "preprocess_summary", None)
-    if summary is None:
-        return _DEFAULT_METHOD, _DEFAULT_THRESHOLD
-    return summary.get("doc_dedup_method", _DEFAULT_METHOD), float(
-        summary.get("doc_dedup_threshold", _DEFAULT_THRESHOLD)
+    method, source, settings = preprocess_method(
+        pipeline, "doc_dedup_method", _DEFAULT_DEDUP_METHOD
     )
+    (threshold,) = required(settings, method, ["doc_dedup_threshold"])
+    return method, float(threshold), source
 
 
 def _dedup_clusters(texts: list[str], method: str, threshold: float) -> list[set[str]]:

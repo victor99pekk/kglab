@@ -10,12 +10,15 @@ import inspect
 import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import spacy
 
 from kglab._shared import Document
+from kglab._shared.records import make_chunk
+from kglab._shared.stage_config import ExtractionConfig, ResolutionConfig
 from kglab._shared.types import PreprocessResult
 from kglab.benchmark_pipeline import Benchmark, BenchmarkResult, BenchmarkRunner
 from kglab.benchmark_pipeline.chunking import runner as chunking_mod
@@ -23,7 +26,11 @@ from kglab.benchmark_pipeline.dedup import runner as dedup_mod
 from kglab.benchmark_pipeline.quality import runner as quality_mod
 from kglab.benchmark_pipeline.rag import runner as rag_mod
 from kglab.data import Data, _benchmarks
+from kglab.kg_build.extract._base import Entity
+from kglab.kg_build.extract.local import rules
+from kglab.kg_build.resolve.local import exact
 from kglab.pipelines import Baseline, Pipeline
+from kglab.preprocess.local import sentences, whole
 
 ALL_STAGES = ["Dedup", "Chunking", "Resolution", "Extraction", "Quality", "RAG"]
 
@@ -75,26 +82,209 @@ def test_pipeline_registry_has_baseline_alias() -> None:
 # ── Chunking ───────────────────────────────────────────────────
 
 
-def test_chunking_boundary_f1_perfect_when_no_boundaries() -> None:
-    text = "EU rejects German call to boycott British lamb."
-    metrics = chunking_mod._score_all(
-        [{"text": text, "chunks": [{"name": "EU", "type": "ORG"}]}],
-        [[text]],  # single chunk → no boundaries → perfect
+def _score_chunks(text: str, pieces: list[str], **record: Any) -> dict[str, Any]:
+    return chunking_mod._score_all(
+        [{"text": text, "chunks": [], **record}], [chunking_mod._locate(text, pieces)]
     )
-    assert metrics["precision"] == 1.0
-    assert metrics["recall"] == 1.0
-    assert metrics["f1"] == 1.0
 
 
-def test_chunking_boundary_inside_entity_is_penalized() -> None:
+def test_chunking_without_splits_claims_no_score() -> None:
     text = "EU rejects German call to boycott British lamb."
-    # Split "EU" in half: boundary at offset 1 lies strictly inside entity (0,2).
-    metrics = chunking_mod._score_all(
-        [{"text": text, "chunks": [{"name": "EU", "type": "ORG"}]}],
-        [[text[:1], text[1:]]],
+    metrics = _score_chunks(text, [text], chunks=[{"name": "EU", "type": "ORG"}])
+    assert metrics["status"] == "no_splits"
+    assert (metrics["splits"], metrics["entities_scored"], metrics["entities_intact"]) == (0, 1, 1)
+    assert metrics["entity_preservation"] is None
+    assert metrics["clean_split_rate"] is None
+    assert metrics["boundary_f1"] is None
+    assert metrics["boundary_status"] == "no_gold_offsets"
+    assert not {"precision", "recall", "f1"} & metrics.keys()
+
+
+def test_chunking_split_inside_entity_is_penalized() -> None:
+    text = "EU rejects German call to boycott British lamb."
+    # Split "EU" in half: the split at offset 1 lies strictly inside entity (0,2).
+    metrics = _score_chunks(text, [text[:1], text[1:]], chunks=[{"name": "EU", "type": "ORG"}])
+    assert metrics["clean_split_rate"] == 0.0
+    assert metrics["entity_preservation"] == 0.0
+    assert metrics["splits_inside_entities"] == 1
+
+
+CHUNK_CASES = json.loads(
+    (Path(__file__).parent / "fixtures/kg/chunking.json").read_text(encoding="utf-8")
+)
+
+
+def _write(path: Path, *records: dict[str, Any]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Data, "download", lambda *a, **k: None)
+
+
+def _recipe(**fields: Any) -> Any:
+    """A recipe as the stage runners see it: an object with callable fields."""
+    return SimpleNamespace(**fields)
+
+
+def _entity_gold(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+    case = CHUNK_CASES["split_inside_entity"]
+    record = {
+        "text": case["documents"][0]["text"],
+        "chunks": [{"name": m["text"], "type": m["type"]} for m in case["mentions"]],
+        "boundaries": [case["expected_spans"][1]["start"]],
+    }
+    return _write(tmp_path / "gold.jsonl", record), case
+
+
+def test_chunking_runs_the_selected_callable(offline: None, tmp_path: Path) -> None:
+    """A custom chunker is called for each text, and its own offsets are scored."""
+    gold, case = _entity_gold(tmp_path)
+    seen = []
+
+    def sentinel(document: Document) -> list[Any]:
+        seen.append(document.content)
+        return [make_chunk(document, s["start"], s["end"]) for s in case["wrong_spans"]]
+
+    result = Benchmark.Chunking(dataset=gold).run(
+        {"sentinel": _recipe(chunker=sentinel), "sentences": _recipe(chunker=sentences)}
     )
-    assert metrics["precision"] == 0.0
-    assert metrics["recall"] == 0.0
+    wrong, right = result["sentinel"], result["sentences"]
+    assert seen == [case["documents"][0]["text"]]
+    assert "sentinel" in wrong["method"] and wrong["method_source"] == "callable"
+    assert (wrong["splits"], wrong["entities_scored"], wrong["entity_preservation"]) == (2, 4, 0.75)
+    assert (wrong["boundary_precision"], wrong["boundary_recall"]) == (0.5, 1.0)
+    assert wrong["boundary_f1"] == pytest.approx(2 / 3, abs=1e-4)
+    assert (right["entity_preservation"], right["boundary_f1"]) == (1.0, 1.0)
+    assert result.best_pipeline() == "sentences"
+
+
+def test_chunking_token_budget_on_a_long_document(offline: None, tmp_path: Path) -> None:
+    case = CHUNK_CASES["long_paragraph"]
+    boundaries = [s["start"] for s in case["expected_spans"][1:]]
+    gold = _write(
+        tmp_path / "gold.jsonl",
+        {"text": case["documents"][0]["text"], "chunks": [], "boundaries": boundaries},
+    )
+    pipelines = {"whole": _recipe(chunker=whole), "sentences": _recipe(chunker=sentences)}
+    result = Benchmark.Chunking(dataset=gold).run(pipelines, max_tokens=case["max_words"])
+    assert result["whole"]["token_budget_violations"] == 1
+    assert result["whole"]["longest_chunk_tokens"] == case["expected"]["words"]
+    # A missing split scores 0 against gold offsets, never 1.
+    assert (result["whole"]["status"], result["whole"]["boundary_f1"]) == ("no_splits", 0.0)
+    assert result["sentences"]["token_budget_violations"] == 0
+    assert result["sentences"]["splits"] == case["expected"]["boundaries"]
+    assert result["sentences"]["boundary_f1"] == 1.0
+    unknown = Benchmark.Chunking(dataset=gold).run(pipelines)["whole"]
+    assert unknown["token_budget_violations"] is None
+
+
+def test_chunking_gold_that_needs_no_split_has_no_boundary_f1(
+    offline: None, tmp_path: Path
+) -> None:
+    gold = _write(tmp_path / "gold.jsonl", {"text": "One. Two.", "chunks": [], "boundaries": []})
+    result = Benchmark.Chunking(dataset=gold).run(
+        {"whole": _recipe(chunker=whole), "sentences": _recipe(chunker=sentences)}
+    )
+    assert result["whole"]["boundary_f1"] is None
+    assert result["whole"]["boundary_status"] == "no_boundaries"
+    assert result["sentences"]["boundary_f1"] == 0.0
+
+
+class _DeclaredSentences(Baseline):
+    """Overrides preprocess() and declares what it does, as Baseline documents."""
+
+    def preprocess(self) -> list[Document]:
+        raise AssertionError("A stage benchmark must not run the whole preprocessing")
+
+    @property
+    def preprocess_summary(self) -> dict[str, Any]:
+        return {**super().preprocess_summary, "chunk_method": "sentence"}
+
+
+def test_chunking_semantic_and_sentence_pipelines_differ(
+    monkeypatch: pytest.MonkeyPatch, offline: None, tmp_path: Path
+) -> None:
+    """Baseline chunks semantically, so it must never get the scores of sentence chunking."""
+    from kglab.preprocess.chunk import SemanticChunker as RealChunker
+
+    class TopicChunker(RealChunker):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(
+                **kwargs,
+                encoder=lambda texts: [[1.0, 0.0] if "cat" in t else [0.0, 1.0] for t in texts],
+            )
+
+    monkeypatch.setattr(chunking_mod, "SemanticChunker", TopicChunker)
+    text = "A cat sat down. The cat slept. Rockets fly fast."
+    gold = _write(tmp_path / "g.jsonl", {"text": text, "chunks": [], "boundaries": [31]})
+    options = {"chunk_target_tokens": 12, "chunk_overlap_tokens": 0}
+    result = Benchmark.Chunking(dataset=gold).run(
+        {"semantic": Baseline(**options), "sentence": _DeclaredSentences(**options)}
+    )
+    semantic, sentence = result["semantic"], result["sentence"]
+    assert (semantic["method"], semantic["method_source"]) == ("semantic", "baseline")
+    assert (semantic["splits"], semantic["boundary_f1"]) == (1, 1.0)
+    assert (sentence["method"], sentence["method_source"]) == ("sentence", "declared")
+    assert (sentence["splits"], sentence["boundary_f1"]) == (0, 0.0)
+
+
+def test_unknown_methods_are_unsupported_instead_of_guessed(offline: None, tmp_path: Path) -> None:
+    class Custom(Baseline):
+        def preprocess(self) -> list[Document]:
+            return []
+
+        def build_kg(self, chunks: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    class Incomplete(Custom):
+        @property
+        def preprocess_summary(self) -> dict[str, Any]:
+            return {"chunk_method": "sentence", "chunk_target_tokens": 200}
+
+    class Contradiction(Baseline):
+        @property
+        def preprocess_summary(self) -> dict[str, Any]:
+            return {**super().preprocess_summary, "chunk_method": "sentence"}
+
+    for stage in ("Chunking", "Dedup", "Quality", "Resolution", "Extraction"):
+        result = getattr(Benchmark, stage)().run(
+            {"custom": Custom(), "build_only": _recipe(build=lambda documents: None)}
+        )
+        for name in result.pipelines:
+            assert result[name].keys() == {"status", "reason"}
+            assert result[name]["status"] == "unsupported"
+            assert result.headline(name) is None
+        assert "custom: unsupported" in str(result) and "* =" not in str(result)
+
+    result = Benchmark.Chunking().run(
+        {"incomplete": Incomplete(), "contradiction": Contradiction(extraction=ExtractionConfig())},
+        max_records=1,
+    )
+    assert "chunk_overlap_tokens" in result["incomplete"]["reason"]
+    assert "runs 'semantic'" in result["contradiction"]["reason"]
+
+
+def test_chunk_alignment_handles_repeats_overlap_and_foreign_text() -> None:
+    locate = chunking_mod._locate
+    text = "A b.  A b.\nA b. A b."
+    assert [span for _, span in locate(text, ["A b. A b.", "A b. A b."])] == [(0, 10), (11, 20)]
+    assert [span for _, span in locate("one two three", ["one two", "two three"])] == [
+        (0, 7),
+        (4, 13),
+    ]
+    metrics = _score_chunks("one two", ["one", "changed"], chunks=[{"name": "one", "type": "X"}])
+    assert (metrics["status"], metrics["chunks_unalignable"]) == ("unalignable", 1)
+    assert (metrics["entities_scored"], metrics["entities_unalignable"]) == (0, 1)
+
+
+def test_chunking_overlap_can_preserve_an_entity_and_missing_names_are_counted() -> None:
+    names = [{"name": n, "type": "X"} for n in ("New York", "Atlantis")]
+    metrics = _score_chunks("In New York today", ["In New", "New York today"], chunks=names)
+    assert (metrics["entity_preservation"], metrics["splits_inside_entities"]) == (1.0, 1)
+    assert metrics["entities_unalignable"] == 1
 
 
 # ── Dedup scoring ──────────────────────────────────────────────
@@ -142,7 +332,9 @@ def test_resolution_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path:
         + "\n",
         encoding="utf-8",
     )
-    result = Benchmark.Resolution(dataset=gold).run(pipelines={"string": Baseline()})
+    result = Benchmark.Resolution(dataset=gold).run(
+        pipelines={"string": Baseline(resolution=ResolutionConfig())}
+    )
     metrics = result["string"]
     assert metrics["method"] == "string"
     assert metrics["precision"] >= 0.0
@@ -170,10 +362,159 @@ def test_extraction_runner_small_gold(monkeypatch: pytest.MonkeyPatch, tmp_path:
         + "\n",
         encoding="utf-8",
     )
-    result = Benchmark.Extraction(dataset=gold).run(pipelines={"surface": Baseline()})
+    result = Benchmark.Extraction(dataset=gold).run(
+        pipelines={"surface": Baseline(extraction=ExtractionConfig())}
+    )
     metrics = result["surface"]
     assert "precision" in metrics and "recall" in metrics and "f1" in metrics
     assert metrics["entity_method"] == "spacy"
+
+
+def test_extraction_runs_the_selected_callable_with_exact_offsets(
+    offline: None, tmp_path: Path
+) -> None:
+    gold = _write(
+        tmp_path / "gold.jsonl",
+        {
+            "text": "Acme grew. Alice works at Acme.",
+            "entities": [
+                {"name": "Alice", "type": "PERSON", "start": 11, "end": 16},
+                {"name": "Acme", "type": "ORG", "start": 26, "end": 30},
+            ],
+        },
+    )
+    metrics = Benchmark.Extraction(dataset=gold).run({"rules": _recipe(extractor=rules)})["rules"]
+    assert (metrics["f1"], metrics["type_accuracy"], metrics["n_scored"]) == (1.0, 1.0, 2)
+    assert metrics["entity_method"].endswith(".rules")
+    assert metrics["span_source"] == "reported"
+
+
+def test_extraction_joint_mode_runs_the_joint_method(
+    monkeypatch: pytest.MonkeyPatch, offline: None, tmp_path: Path
+) -> None:
+    """A joint pipeline used to be scored with spaCy, which it never runs."""
+    from kglab.benchmark_pipeline.extraction import runner as extraction_mod
+
+    class Joint:
+        def extract(self, text: str) -> tuple[list[Entity], list[Any]]:
+            return [Entity("IBM", "ORG"), Entity("Absent", "ORG")], []
+
+    monkeypatch.setattr(extraction_mod, "create_joint_method", lambda method, **k: Joint())
+    gold = _write(
+        tmp_path / "gold.jsonl",
+        {"text": "IBM grew.", "entities": [{"name": "IBM", "type": "ORG", "start": 0, "end": 3}]},
+    )
+    pipeline = Baseline(extraction=ExtractionConfig(mode="joint"))
+    metrics = Benchmark.Extraction(dataset=gold).run({"joint": pipeline})["joint"]
+    assert (metrics["mode"], metrics["entity_method"]) == ("joint", "graphgen")
+    assert (metrics["f1"], metrics["n_unalignable"]) == (1.0, 1)
+
+
+# ── Resolution by occurrence ───────────────────────────────────
+
+
+def _namesake_gold(tmp_path: Path) -> Path:
+    cases = json.loads(
+        (Path(__file__).parent / "fixtures/kg/cases.json").read_text(encoding="utf-8")
+    )
+    case = cases["namesakes"]
+    return _write(
+        tmp_path / "gold.jsonl",
+        *(
+            {
+                "id": doc["id"],
+                "text": doc["text"],
+                "mentions": [
+                    {k: m[k] for k in ("start", "end", "type", "key")}
+                    for m in case["mentions"]
+                    if m["doc_id"] == doc["id"]
+                ],
+            }
+            for doc in case["documents"]
+        ),
+    )
+
+
+def test_resolution_keeps_two_namesakes_apart(offline: None, tmp_path: Path) -> None:
+    seen = []
+
+    def separate(mentions: Any) -> dict[str, str]:
+        seen.extend(mentions)
+        return {m.id: f"entity:{m.id}" for m in mentions}
+
+    result = Benchmark.Resolution(dataset=_namesake_gold(tmp_path)).run(
+        {
+            "separate": _recipe(resolver=separate),
+            "exact": _recipe(resolver=exact),
+            "old": Baseline(resolution=ResolutionConfig()),
+        }
+    )
+    assert [m.name for m in seen] == ["Alex Kim", "Acme", "Alex Kim", "Beta"]
+    assert result["separate"]["f1"] == 1.0
+    assert result["separate"]["pairwise_f1"] is None  # neither side has a pair
+    # Merging by name puts two people into one entity: one false pair, purity 3/4.
+    for name in ("exact", "old"):
+        assert result[name]["n_samples"] == 4
+        assert (result[name]["precision"], result[name]["recall"]) == (0.75, 1.0)
+        assert result[name]["pairwise_precision"] == 0.0
+
+
+def test_resolution_name_gold_keeps_namesakes_and_refuses_callables(
+    offline: None, tmp_path: Path
+) -> None:
+    gold = _write(
+        tmp_path / "gold.jsonl",
+        {"names": ["Alex Kim"], "cluster_id": 1},
+        {"names": ["Alex Kim"], "cluster_id": 2},
+    )
+    result = Benchmark.Resolution(dataset=gold).run(
+        {"old": Baseline(resolution=ResolutionConfig()), "exact": _recipe(resolver=exact)}
+    )
+    assert (result["old"]["n_samples"], result["old"]["precision"]) == (2, 0.5)
+    assert "only has names" in result["exact"]["reason"]
+
+
+def test_resolution_score_arithmetic() -> None:
+    from kglab.benchmark_pipeline.resolution import runner as resolution_mod
+
+    gold = {"a": 1, "b": 1, "c": 1, "d": 2}
+    metrics = resolution_mod._score(gold, {"a": "x", "b": "x", "c": "y", "d": "y"})
+    # Pairs: ab is right, cd is wrong, ac and bc are missing.
+    assert (metrics["precision"], metrics["recall"]) == (0.75, 0.75)
+    assert metrics["pairwise_precision"] == 0.5
+    assert metrics["pairwise_recall"] == pytest.approx(1 / 3)
+    assert metrics["pairwise_f1"] == pytest.approx(0.4)
+
+
+# ── Dedup and quality settings ─────────────────────────────────
+
+
+def test_dedup_and_quality_use_the_settings_of_the_pipeline(offline: None, tmp_path: Path) -> None:
+    class MinHash(Baseline):
+        def preprocess(self) -> list[Document]:
+            return []
+
+        @property
+        def preprocess_summary(self) -> dict[str, Any]:
+            return {"doc_dedup_method": "minhash", "doc_dedup_threshold": 0.9}
+
+    text = "The same long sentence about graphs and entities appears here twice."
+    pairs = _write(
+        tmp_path / "pairs.jsonl",
+        {"text_a": text, "text_b": text, "label": "duplicate"},
+        {"text_a": text, "text_b": "Something else entirely.", "label": "not_duplicate"},
+    )
+    metrics = Benchmark.Dedup(dataset=pairs).run({"minhash": MinHash()})["minhash"]
+    assert (metrics["method"], metrics["threshold"], metrics["f1"]) == ("minhash", 0.9, 1.0)
+
+    texts = _write(tmp_path / "texts.jsonl", {"text": text, "label": "keep"})
+    result = Benchmark.Quality(dataset=texts).run(
+        {
+            "strict": Baseline(extraction=ExtractionConfig()),
+            "loose": Baseline(quality_min_chars=10, quality_min_words=5),
+        }
+    )
+    assert (result["strict"]["accuracy"], result["loose"]["accuracy"]) == (0.0, 1.0)
 
 
 # ── RAG runner (fake pipeline) ─────────────────────────────────
@@ -402,6 +743,9 @@ def test_runner_errors_propagate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     )
 
     class Bad(Baseline):
+        def preprocess(self):
+            return []
+
         @property
         def preprocess_summary(self):
             return {"chunk_method": "does_not_exist"}
@@ -501,7 +845,7 @@ def test_render_stage_table_lists_pipelines_and_marks_best() -> None:
     from kglab.benchmark_pipeline.render import format_stage
 
     text = format_stage(
-        "chunking",
+        "dedup",
         {
             "sentence": {"precision": 0.5, "recall": 0.5, "f1": 0.5, "runtime_seconds": 1.0},
             "semantic": {"precision": 0.9, "recall": 0.7, "f1": 0.79, "runtime_seconds": 2.0},
@@ -551,7 +895,9 @@ def test_chunking_max_records_scores_a_slice_of_gold(
     """max_records caps how many bundled gold records a stage scores."""
     monkeypatch.setattr(Data, "download", lambda *a, **k: None)
     # Pin the chunk method so the test stays hermetic (no model download).
-    monkeypatch.setattr(chunking_mod, "_chunk_config", lambda pipeline: ("sentence", {}))
+    monkeypatch.setattr(
+        chunking_mod, "_chunk_config", lambda pipeline: ("sentence", {}, "declared")
+    )
     gold = tmp_path / "chunking_gold.jsonl"
     gold.write_text(
         "\n".join(
@@ -627,7 +973,7 @@ def test_stage_result_accessors() -> None:
     from kglab.benchmark_pipeline import StageResult
 
     result = StageResult(
-        stage="chunking",
+        stage="dedup",
         results={
             "a": {"precision": 0.5, "recall": 0.5, "f1": 0.5, "runtime_seconds": 1.0},
             "b": {"precision": 0.9, "recall": 0.7, "f1": 0.79, "runtime_seconds": 2.0},
@@ -638,7 +984,7 @@ def test_stage_result_accessors() -> None:
     assert result.headline("b") == 0.79
     assert result.best_pipeline() == "b"
     assert result.to_dict() == result.results
-    assert "chunking" in repr(result) and "a" in repr(result)
+    assert "dedup" in repr(result) and "a" in repr(result)
 
 
 def test_stage_result_is_thin_not_a_dict() -> None:
@@ -648,3 +994,64 @@ def test_stage_result_is_thin_not_a_dict() -> None:
     result = StageResult(stage="quality", results={"x": {"accuracy": 1.0}})
     assert not hasattr(result, "values")
     assert not hasattr(result, "items")
+
+
+def test_default_baseline_benchmarks_its_actual_recipe(
+    offline: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = Baseline()
+    if not hasattr(pipeline, "local_recipe"):
+        # B08 can be checked out without A07. On integration use the real adapter.
+        monkeypatch.setattr(
+            pipeline,
+            "local_recipe",
+            _recipe(chunker=sentences, extractor=rules, resolver=exact),
+            raising=False,
+        )
+
+    def wrong_method(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A local recipe must never load legacy models")
+
+    monkeypatch.setattr(chunking_mod, "SemanticChunker", wrong_method)
+    monkeypatch.setattr("spacy.load", wrong_method)
+    text = "Alice works at Acme."
+    chunk_gold = _write(tmp_path / "chunks.jsonl", {"text": text, "chunks": []})
+    entity_gold = _write(
+        tmp_path / "entities.jsonl",
+        {
+            "text": text,
+            "entities": [
+                {"name": "Alice", "type": "PERSON", "start": 0, "end": 5},
+                {"name": "Acme", "type": "ORG", "start": 15, "end": 19},
+            ],
+        },
+    )
+    quality_gold = _write(tmp_path / "quality.jsonl", {"text": text, "label": "keep"})
+    pair_gold = _write(
+        tmp_path / "pairs.jsonl", {"text_a": text, "text_b": text, "label": "duplicate"}
+    )
+    variants = {"local": pipeline}
+    chunking = Benchmark.Chunking(dataset=chunk_gold).run(variants)["local"]
+    extraction = Benchmark.Extraction(dataset=entity_gold).run(variants)["local"]
+    resolution = Benchmark.Resolution(dataset=_namesake_gold(tmp_path)).run(variants)["local"]
+    assert chunking["method"].endswith(".sentences")
+    assert extraction["entity_method"].endswith(".rules") and extraction["f1"] == 1.0
+    assert resolution["method"].endswith(".exact")
+    assert Benchmark.Quality(dataset=quality_gold).run(variants)["local"]["status"] == "unsupported"
+    assert Benchmark.Dedup(dataset=pair_gold).run(variants)["local"]["status"] == "unsupported"
+
+
+def test_resolution_does_not_guess_when_preprocessing_is_custom(
+    offline: None, tmp_path: Path
+) -> None:
+    class CustomInputs(Baseline):
+        @property
+        def local_recipe(self) -> Any:
+            return _recipe(resolver=exact)
+
+        def preprocess(self) -> list[Document]:
+            return []
+
+    result = Benchmark.Resolution(dataset=_namesake_gold(tmp_path)).run({"custom": CustomInputs()})
+    assert result["custom"].keys() == {"status", "reason"}
+    assert result["custom"]["status"] == "unsupported"

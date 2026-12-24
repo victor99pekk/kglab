@@ -34,13 +34,24 @@ STAGE_META: dict[str, dict[str, Any]] = {
         ),
     },
     "chunking": {
-        "title": "Chunking — chunk boundaries keep gold entities intact",
-        "headline": "f1",
-        "columns": ["precision", "recall", "f1", "n_samples"],
-        "confusion": ["precision", "recall", "f1"],
+        "title": "Chunking — entity preservation and splits",
+        "headline": "entity_preservation",
+        "columns": [
+            "method",
+            "status",
+            "splits",
+            "entities_scored",
+            "entities_unalignable",
+            "entity_preservation",
+            "token_budget_violations",
+            "boundary_f1",
+        ],
+        "confusion": [],
         "meaning": (
-            "Higher F1 = chunks less often cut through a gold entity; "
-            "1.0 means every gold entity survives in one chunk."
+            "entity_preservation = gold entities that are whole in at least one chunk. "
+            "It does not judge where the splits are, and fewer splits make it easier. "
+            "no_splits means that nothing was tested. boundary_f1 needs gold 'boundaries' "
+            "offsets and is '-' without them."
         ),
     },
     "extraction": {
@@ -65,7 +76,8 @@ STAGE_META: dict[str, dict[str, Any]] = {
         "confusion": ["pairwise_f1"],
         "meaning": (
             "Higher F1 = mentions are merged the way the gold clusters group "
-            "them. Smoke test only: the bundled gold is 2 hand-written clusters, "
+            "them. pairwise_f1 is '-' when no pair exists. "
+            "Smoke test only: the bundled gold is 2 hand-written clusters, "
             "so this number is not a real measurement — supply real gold via "
             "dataset= or --dataset."
         ),
@@ -124,7 +136,9 @@ def _fmt(value: float | int) -> str:
 
 
 def _is_number(cell: str) -> bool:
-    """True if *cell* (ignoring a trailing best-marker) parses as a number."""
+    """True if *cell* (ignoring a trailing best-marker) is a number or an undefined one."""
+    if cell == "-":
+        return True
     try:
         float(cell.removesuffix(" *"))
         return True
@@ -179,10 +193,23 @@ def format_stage(
         marked with ``*``), and a plain-English interpretation.  Columns
         that are plain confusion-matrix metrics (precision, recall, f1,
         accuracy) show their TP/FP/FN(TN) formula next to the column name.
+        An undefined metric is shown as ``-``.  Unsupported pipelines are listed
+        below the table with the reason, and never ranked.
     """
     meta = STAGE_META[stage]
+    title = meta["title"]
+    if dataset:
+        title = f"{title}   [dataset: {Path(dataset).name}]"
     if not results:
-        return f"{meta['title']}\n  (no results)"
+        return f"{title}\n  (no results)"
+    skipped = [
+        f"  {name}: unsupported — {metrics.get('reason')}"
+        for name, metrics in results.items()
+        if metrics.get("status") == "unsupported"
+    ]
+    results = {n: m for n, m in results.items() if m.get("status") != "unsupported"}
+    if not results:
+        return "\n".join([title, *skipped])
 
     columns = [c for c in meta["columns"] if any(c in m for m in results.values())]
     if not columns:
@@ -211,17 +238,15 @@ def format_stage(
         rows.append(row)
 
     table = _render_table(headers, rows)
-    title = meta["title"]
-    if dataset:
-        title = f"{title}   [dataset: {Path(dataset).name}]"
-    legend_lines = [f"  * = best {headline}"]
+    legend_lines = [*skipped]
+    if best is not None:
+        legend_lines.append(f"  * = best {headline}")
     if any(labels.get(c) for c in columns):
         legend_lines.append(
             "  TP = true positives · FP = false positives · "
             "FN = false negatives · TN = true negatives"
         )
-    legend = "\n".join(legend_lines)
-    return f"{title}\n{table}\n{legend}\n  {meta['meaning']}"
+    return "\n".join([title, table, *legend_lines, f"  {meta['meaning']}"])
 
 
 def format_stages(

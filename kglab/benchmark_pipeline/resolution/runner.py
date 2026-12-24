@@ -1,27 +1,48 @@
 """Resolution benchmark — compare entity merging accuracy against gold clusters.
 
-Each pipeline resolves a set of entity names and cluster F1 is computed
-against gold entity groups.
+Each pipeline's own resolver groups the gold items, and the groups are compared with the
+gold clusters. The gold labels either names or occurrences, one kind per file.
 
-Gold dataset format (JSONL)::
+Names (JSONL), for legacy pipelines only. The same name in two clusters stays two items::
 
     {"names": ["IBM", "International Business Machines", "IBM Corp"], "cluster_id": 1}
     {"names": ["Apple", "Apple Inc"], "cluster_id": 2}
+
+Occurrences (JSONL), for every pipeline. ``key`` is the label, and is never passed to the
+resolver. ``external_id`` is optional input::
+
+    {"id": "a", "text": "Alex Kim works at Acme.",
+     "mentions": [{"start": 0, "end": 8, "type": "PERSON", "key": "person:alex-kim-1"}]}
 """
 
 from __future__ import annotations
 
 import json
 import time
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from math import comb
 from pathlib import Path
 from typing import Any
 
+from kglab._shared import Document
+from kglab._shared.records import Extraction, make_mention, validate
 from kglab._shared.stage_config import ResolutionConfig
 from kglab.benchmark_pipeline._bundled import bundled_data_dir
+from kglab.benchmark_pipeline.chunking._stage import (
+    UnsupportedStageError,
+    runs_baseline,
+    stage_callable,
+    unsupported,
+)
 from kglab.benchmark_pipeline.report import StageResult
 from kglab.data import Data
 from kglab.kg_build import resolve
+from kglab.kg_build.build.assemble import assemble
+from kglab.kg_eval.comparison import _rates
 from kglab.pipelines import Pipeline
+from kglab.pipelines.checkpoint import _name
 
 #: Default location for the gold resolution dataset when no ``dataset`` is passed —
 #: the file bundled with the library (no cwd or repo-layout assumptions).
@@ -65,254 +86,231 @@ class ResolutionRunner:
             "  entity appears under multiple names, splitting relations\n"
             "  and inflating entity counts. Good resolution produces a\n"
             "  cleaner, more connected graph.\n\n"
-            "Gold dataset format (JSONL):\n"
-            '  {"names": ["IBM", "International Business Machines", "IBM Corp"],\n'
-            '   "cluster_id": 1}\n'
-            '  {"names": ["Apple", "Apple Inc"], "cluster_id": 2}\n\n'
+            "Gold dataset format (JSONL), one of:\n"
+            '  {"names": ["Apple", "Apple Inc"], "cluster_id": 2}\n'
+            '  {"text": "Alex Kim works at Acme.",\n'
+            '   "mentions": [{"start": 0, "end": 8, "type": "PERSON", "key": "p1"}]}\n'
+            "  A resolver(mentions) callable needs the second format, which can\n"
+            "  also tell two people with one name apart.\n\n"
             "Primary metrics:\n"
             "  Cluster precision — how pure are the resolved clusters?\n"
             "  Cluster recall — how many gold clusters were recovered?\n"
             "  Cluster F1 — harmonic mean of cluster precision and recall.\n"
-            "  Pairwise F1 — F1 over all entity pairs (more granular).\n"
+            "  Pairwise F1 — F1 over all pairs of items (more granular).\n"
         )
 
     def run(self, pipelines: dict[str, Pipeline]) -> StageResult:
         """Run resolution benchmark and return metrics per pipeline.
 
         Args:
-            pipelines: ``{name: Pipeline}`` dict.  Each pipeline should be
-                fully configured (resolution method, threshold, etc.) but
-                does not need ``input_paths`` or ``output_dir``.
+            pipelines: ``{name: pipeline}``. A pipeline with a ``resolver(mentions)``
+                callable has that callable run on occurrence-labeled gold. A pipeline
+                that inherits ``Baseline.build_kg`` has its configured method run.
 
         Returns:
             A ``StageResult`` wrapping ``{pipeline_name: {method, threshold,
             precision, recall, f1, pairwise_precision, pairwise_recall,
             pairwise_f1, runtime_seconds}}`` — one entry per pipeline, keyed
-            by the name given in ``pipelines``.
+            by the name given in ``pipelines``. Undefined pairwise rates are
+            ``None``. An unsupported pipeline has only ``status`` and ``reason``.
         """
         Data.download("bench_resolution", path=str(self.dataset))
         gold = _load_gold(self.dataset)
-        names = _unique_names(gold)
 
         results: dict[str, Any] = {}
         for pipeline_name, pipeline in pipelines.items():
-            start = time.monotonic()
-            method, threshold, options = _read_resolution_config(pipeline)
-            predicted = _resolve_names(names, method, threshold, options)
-            metrics = _score(gold, predicted)
+            try:
+                method, threshold, options = _resolution_method(pipeline, gold)
+            except UnsupportedStageError as reason:
+                results[pipeline_name] = unsupported(reason)
+                continue
+            start = time.perf_counter()
+            if callable(method):
+                predicted = _run_resolver(method, gold)
+                method = _name(method)
+            else:
+                predicted = _run_registered(gold.items, method, threshold, options)
+            elapsed_s = time.perf_counter() - start
             results[pipeline_name] = {
+                "status": "scored",
                 "method": method,
                 "threshold": threshold,
-                **metrics,
-                "runtime_seconds": time.monotonic() - start,
+                **_score(gold.clusters, predicted),
+                "gold": "names" if gold.extraction is None else "occurrences",
+                "n_samples": len(gold.clusters),
+                "runtime_seconds": elapsed_s,
             }
         return StageResult(stage="resolution", results=results, dataset=self.dataset)
 
 
-def _load_gold(path: str | Path) -> list[set[str]]:
-    """Load gold entity clusters from the resolution JSONL dataset.
+@dataclass(frozen=True)
+class _Gold:
+    """Items to resolve, as legacy entities, and the gold cluster of each item ID."""
 
-    Each record is ``{"names": [...], "cluster_id": ...}``.  Records that
-    share a ``cluster_id`` are merged into a single gold cluster.  Names are
-    normalized (casefolded + stripped) so they can be compared against the
-    resolver output regardless of case.
+    items: list[dict[str, Any]]
+    clusters: dict[str, Any]
+    extraction: Extraction | None = None
+    """The labeled occurrences, or None if the gold only has names."""
 
-    Args:
-        path: Path to the gold JSONL file.
 
-    Returns:
-        List of gold clusters, each a set of normalized entity names.
+def _load_gold(path: str | Path) -> _Gold:
+    """Load gold names or gold occurrences. See the module documentation.
+
+    Records that share a ``cluster_id`` are merged into one cluster, in which names that
+    differ only in case count once.
 
     Raises:
         FileNotFoundError: If the dataset file does not exist.
-        ValueError: If a record is missing ``names``/``cluster_id`` or has an
-            invalid ``names`` value.
+        ValueError: If a record is invalid, or the file mixes both formats or is empty.
     """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Resolution gold dataset not found: {path}")
-
-    clusters_by_id: dict[Any, set[str]] = {}
     with open(path, encoding="utf-8") as f:
-        for line_no, line in enumerate(f, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
-            names = record.get("names")
-            cluster_id = record.get("cluster_id")
-            if (
-                not isinstance(names, list)
-                or not names
-                or not all(isinstance(n, str) and n.strip() for n in names)
-            ):
-                raise ValueError(
-                    f"Resolution gold record on line {line_no} has invalid 'names': {record!r}"
+        rows = [(n, json.loads(line)) for n, line in enumerate(f, start=1) if line.strip()]
+    if not rows:
+        raise ValueError(f"No gold records found in {path}")
+    labeled = sum("mentions" in record for _, record in rows)
+    if labeled not in (0, len(rows)):
+        raise ValueError(f"{path}: 'names' and 'mentions' records cannot be mixed")
+    return _load_occurrences(path, rows) if labeled else _load_names(rows)
+
+
+def _load_names(rows: list[tuple[int, dict[str, Any]]]) -> _Gold:
+    items: dict[tuple[Any, str], dict[str, Any]] = {}
+    clusters: dict[str, Any] = {}
+    for line_no, record in rows:
+        names = record.get("names")
+        cluster_id = record.get("cluster_id")
+        if (
+            not isinstance(names, list)
+            or not names
+            or not all(isinstance(n, str) and n.strip() for n in names)
+        ):
+            raise ValueError(
+                f"Resolution gold record on line {line_no} has invalid 'names': {record!r}"
+            )
+        if cluster_id is None:
+            raise ValueError(
+                f"Resolution gold record on line {line_no} missing 'cluster_id': {record!r}"
+            )
+        for name in names:
+            key = cluster_id, name.casefold().strip()
+            if key not in items:
+                items[key] = {"id": f"name:{len(items)}", "name": name}
+                clusters[items[key]["id"]] = cluster_id
+    return _Gold(list(items.values()), clusters)
+
+
+def _load_occurrences(path: Path, rows: list[tuple[int, dict[str, Any]]]) -> _Gold:
+    documents, mentions = [], []
+    clusters: dict[str, Any] = {}
+    for line_no, record in rows:
+        try:
+            document = Document(content=record["text"], doc_id=record.get("id", f"gold:{line_no}"))
+            documents.append(document)
+            for row in record["mentions"]:
+                mention = make_mention(
+                    document, row["start"], row["end"], row["type"], row.get("external_id")
                 )
-            if cluster_id is None:
-                raise ValueError(
-                    f"Resolution gold record on line {line_no} missing 'cluster_id': {record!r}"
-                )
-            clusters_by_id.setdefault(cluster_id, set()).update(n.casefold().strip() for n in names)
-    return list(clusters_by_id.values())
+                if not isinstance(row["key"], str) or not row["key"].strip():
+                    raise ValueError("'key' must be a nonempty string")
+                mentions.append(mention)
+                clusters[mention.id] = row["key"]
+        except KeyError as exc:
+            raise ValueError(f"{path}:{line_no} — missing {exc}") from exc
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError(f"{path}:{line_no} — {exc}") from exc
+    if not mentions:
+        raise ValueError(f"No gold mentions found in {path}")
+    extraction = Extraction(tuple(documents), (), tuple(mentions), (), None)
+    validate(extraction)
+    items = [{"id": m.id, "name": m.name, "type": m.type} for m in extraction.mentions]
+    return _Gold(items, clusters, extraction)
 
 
-def _unique_names(gold_clusters: list[set[str]]) -> list[str]:
-    """All entity names appearing in any gold cluster (deduplicated).
+def _resolution_method(pipeline: Any, gold: _Gold) -> tuple[Any, float | None, dict[str, Any]]:
+    """Return the pipeline's resolver, or the registered method that Baseline would run."""
+    resolver = stage_callable(pipeline, "resolver")
+    if resolver is not None:
+        if gold.extraction is None:
+            raise UnsupportedStageError(
+                "resolver(mentions) needs source occurrences, but this gold only has names. "
+                "Use gold with 'text' and 'mentions'"
+            )
+        return resolver, None, {}
+    if not runs_baseline(pipeline, "build_kg"):
+        raise UnsupportedStageError(
+            f"{type(pipeline).__name__} has no resolver callable and does not run "
+            "Baseline.build_kg(), so its resolution method is unknown"
+        )
+    if getattr(pipeline, "local_recipe", None) is not None:
+        raise UnsupportedStageError(
+            "Custom preprocessing may return documents or pre-extracted records, which use "
+            "different resolvers. Supply a resolver callable to benchmark it."
+        )
+    config = pipeline.resolution or ResolutionConfig.from_dict(pipeline._config.get("resolution"))
+    return config.method, config.threshold, dict(config.options)
 
-    These are the surface names handed to each pipeline's resolution stage.
 
-    Args:
-        gold_clusters: Gold clusters from :func:`_load_gold`.
+def _run_resolver(resolver: Any, gold: _Gold) -> dict[str, str]:
+    """Resolve every occurrence, with the same checks as when a graph is built."""
+    assert gold.extraction is not None
+    return assemble(gold.extraction, resolver(gold.extraction.mentions)).membership
 
-    Returns:
-        Unique normalized names in first-seen order.
+
+def _run_registered(
+    items: list[dict[str, Any]], method: str, threshold: float | None, options: dict[str, Any]
+) -> dict[str, str]:
+    """Resolve the items as ``Baseline.build_kg`` does, and map each ID to its entity.
+
+    The registered methods compare names and types, so they cannot separate namesakes.
     """
-    seen: set[str] = set()
-    names: list[str] = []
-    for cluster in gold_clusters:
-        for name in cluster:
-            if name not in seen:
-                seen.add(name)
-                names.append(name)
-    return names
-
-
-def _read_resolution_config(pipeline: Pipeline) -> tuple[str, float, dict[str, Any]]:
-    """Read resolution method + threshold from a pipeline's config.
-
-    Prefers the typed ``pipeline.resolution`` attribute (a
-    ``ResolutionConfig``), falling back to the raw ``pipeline._config`` dict
-    parsed with ``ResolutionConfig.from_dict``, then to defaults.
-
-    Args:
-        pipeline: A configured pipeline instance.
-
-    Returns:
-        ``(method, threshold, options)`` used by the pipeline's resolution
-        stage.
-    """
-    res_cfg = getattr(pipeline, "resolution", None)
-    if isinstance(res_cfg, dict):
-        res_cfg = ResolutionConfig.from_dict(res_cfg)
-    if res_cfg is None:
-        res_cfg = ResolutionConfig.from_dict(pipeline._config.get("resolution"))
-    return res_cfg.method, res_cfg.threshold, dict(res_cfg.options)
-
-
-def _resolve_names(
-    names: list[str],
-    method: str,
-    threshold: float,
-    options: dict[str, Any],
-) -> list[set[str]]:
-    """Resolve entity names into predicted clusters using a resolution method.
-
-    Runs ``kglab.kg_build.resolve`` with the given method/threshold and
-    converts each resolved canonical entity back into a cluster of surface
-    names (canonical name + all aliases).
-
-    Args:
-        names: Entity surface names to resolve.
-        method: Resolution method (e.g., ``"string"``, ``"embedding"``).
-        threshold: Similarity threshold for merging.
-        options: Extra keyword arguments forwarded to the resolution method.
-
-    Returns:
-        List of predicted clusters, each a set of normalized names.
-
-    Raises:
-        ValueError: If ``method`` is not a registered resolution method.
-    """
-    entities = [{"name": name} for name in names]
-    resolved = resolve.with_method(entities, method=method, threshold=threshold, **options)
-
-    clusters: list[set[str]] = []
-    for canonical in resolved:
-        members = {str(canonical.get("name", "")).casefold().strip()}
-        for alias in canonical.get("aliases", []):
-            members.add(str(alias).casefold().strip())
-        members.discard("")
-        if members:
-            clusters.append(members)
-    return clusters
-
-
-def _score(
-    gold_clusters: list[set[str]],
-    predicted_clusters: list[set[str]],
-) -> dict[str, float]:
-    """Compute cluster and pairwise precision/recall/F1.
-
-    Cluster metrics use best-matching between gold and predicted clusters:
-
-    * precision — how pure each predicted cluster is (fraction of members
-      belonging to the single best-matching gold cluster).
-    * recall — how much of each gold cluster was recovered (fraction of
-      members found in the single best-matching predicted cluster).
-
-    Pairwise metrics count entity-name pairs — a pair is a true positive if
-    its members share both a gold cluster and a predicted cluster, a false
-    positive if they share only a predicted cluster, and a false negative if
-    they share only a gold cluster.  Pairwise F1 directly answers "are gold
-    cluster members merged together?".
-
-    Args:
-        gold_clusters: Gold clusters from :func:`_load_gold`.
-        predicted_clusters: Predicted clusters from :func:`_resolve_names`.
-
-    Returns:
-        Dict with ``precision``, ``recall``, ``f1`` (cluster-level) and
-        ``pairwise_precision``, ``pairwise_recall``, ``pairwise_f1``.
-    """
-    # name → set of gold cluster indices / predicted cluster index
-    gold_membership: dict[str, set[int]] = {}
-    for gi, cluster in enumerate(gold_clusters):
-        for name in cluster:
-            gold_membership.setdefault(name, set()).add(gi)
-    pred_membership: dict[str, int] = {}
-    for pi, cluster in enumerate(predicted_clusters):
-        for name in cluster:
-            pred_membership[name] = pi
-
-    # ── Cluster precision / recall (best-match) ────────────────
-    total_pred = sum(len(cluster) for cluster in predicted_clusters)
-    total_gold = sum(len(cluster) for cluster in gold_clusters)
-    pred_best_overlap = sum(
-        max((len(pc & gc) for gc in gold_clusters), default=0) for pc in predicted_clusters
+    _, targets = resolve.with_method_and_mapping(
+        items, method=method, threshold=threshold, **options
     )
-    gold_best_overlap = sum(
-        max((len(gc & pc) for pc in predicted_clusters), default=0) for gc in gold_clusters
+    return {item["id"]: targets.get(item["id"], item["id"]) for item in items}
+
+
+def _score(gold: Mapping[str, Any], predicted: Mapping[str, Any]) -> dict[str, float | None]:
+    """Compute cluster and pairwise precision/recall/F1 from the cluster of each item.
+
+    Cluster metrics use the best match of each cluster on the other side:
+
+    * precision — how pure the predicted clusters are (fraction of items that belong to
+      the most common gold cluster of their predicted cluster).
+    * recall — how much of the gold clusters was recovered (fraction of items that are in
+      the most common predicted cluster of their gold cluster).
+
+    Pairwise metrics count pairs of items — a pair is a true positive if its members share
+    both a gold cluster and a predicted cluster, a false positive if they share only a
+    predicted cluster, and a false negative if they share only a gold cluster.
+    """
+    shared = Counter((gold[item], predicted[item]) for item in gold)
+    purest: Counter[Any] = Counter()
+    fullest: Counter[Any] = Counter()
+    for (reference, target), size in shared.items():
+        purest[target] = max(purest[target], size)
+        fullest[reference] = max(fullest[reference], size)
+    precision = purest.total() / len(gold)
+    recall = fullest.total() / len(gold)
+
+    def pairs(sizes: Counter[Any]) -> int:
+        return sum(comb(size, 2) for size in sizes.values())
+
+    tp = pairs(shared)
+    pairwise = _rates(
+        tp,
+        pairs(Counter(predicted[item] for item in gold)) - tp,
+        pairs(Counter(gold.values())) - tp,
     )
-    cluster_precision = pred_best_overlap / total_pred if total_pred else 0.0
-    cluster_recall = gold_best_overlap / total_gold if total_gold else 0.0
-
-    # ── Pairwise precision / recall / F1 ───────────────────────
-    names = list(gold_membership.keys())
-    tp = fp = fn = 0
-    for i in range(len(names)):
-        for j in range(i + 1, len(names)):
-            a, b = names[i], names[j]
-            same_gold = bool(gold_membership[a] & gold_membership[b])
-            pa = pred_membership.get(a)
-            pb = pred_membership.get(b)
-            same_pred = pa is not None and pb is not None and pa == pb
-            if same_gold and same_pred:
-                tp += 1
-            elif same_pred and not same_gold:
-                fp += 1
-            elif same_gold and not same_pred:
-                fn += 1
-    pairwise_precision = tp / (tp + fp) if (tp + fp) else 0.0
-    pairwise_recall = tp / (tp + fn) if (tp + fn) else 0.0
-
     return {
-        "precision": cluster_precision,
-        "recall": cluster_recall,
-        "f1": _f1(cluster_precision, cluster_recall),
-        "pairwise_precision": pairwise_precision,
-        "pairwise_recall": pairwise_recall,
-        "pairwise_f1": _f1(pairwise_precision, pairwise_recall),
+        "precision": precision,
+        "recall": recall,
+        "f1": _f1(precision, recall),
+        "pairwise_precision": pairwise["precision"],
+        "pairwise_recall": pairwise["recall"],
+        "pairwise_f1": pairwise["f1"],
     }
 
 
