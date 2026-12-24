@@ -23,14 +23,51 @@ Usage::
         }
     )
 
-    # Chunking benchmark — the chunk method is fixed (override
-    # ``preprocess()`` to change it); the benchmark defaults to sentence.
+    # Chunking benchmark — runs the semantic chunker of Baseline with each budget.
     result = Benchmark.Chunking().run(
-        pipelines={"sentence": Baseline(), "semantic": Semantic()}
+        pipelines={"short": Baseline(chunk_target_tokens=100), "long": Baseline()}
     )
 
 Each ``run(...)`` returns a ``StageResult`` — ``print(result)`` renders a
 readable per-pipeline report.
+
+**What is run.** Only the method that the pipeline itself would run is ever scored:
+
+===========  ==============================  ===========================  ================
+Stage        Callable on the pipeline        Without that callable        Gold it needs
+===========  ==============================  ===========================  ================
+Chunking     ``chunker(document)``           ``Baseline.preprocess``, or  entity names or
+                                             a declared ``chunk_method``  ``boundaries``
+Extraction   ``extractor(document, chunk)``  ``Baseline`` extraction      entity offsets
+Resolution   ``resolver(mentions)``          ``Baseline.build_kg``        ``mentions`` for
+                                             resolution                   a callable
+Dedup        none                            ``Baseline.preprocess``, or  text pairs
+                                             ``doc_dedup_method``
+Quality      none                            ``Baseline.preprocess``      labeled texts
+===========  ==============================  ===========================  ================
+
+The callables are the ``chunker``, ``extractor`` and ``resolver`` fields of a recipe, so a
+recipe can be passed as it is. A method is declared in ``preprocess_summary``, along with
+all of its settings, by a subclass that overrides ``preprocess()``.
+
+For any other pipeline the entry is ``{"status": "unsupported", "reason": ...}``. It has
+no metrics, so read them with ``.get``. This includes objects that only have ``build``,
+such as imported predictions. Compare those as whole graphs with
+``kglab.benchmark_pipeline.paired`` instead. No stage method accepts labels.
+
+**Known limitations.**
+
+* The callables are found by name. A subclass that declares a method in
+  ``preprocess_summary`` is trusted, and its result has ``method_source="declared"``.
+* A stage is run alone on the raw gold texts, without the cleaning, filtering or chunking
+  that would come before it in the pipeline.
+* Legacy extractors return names without offsets. They are located in the text with a
+  preference for gold spans, which can raise their score. See ``span_source``.
+* ``Baseline`` chunks and deduplicates with an embedding model. Its chunking and dedup
+  benchmarks therefore need ``uv sync --extra embeddings``, and raise an error without it.
+* Token budgets count whitespace-separated words, not the tokens of any model.
+* If every pipeline is unsupported or undefined, ``StageResult.best_pipeline()`` still
+  returns the first name. Check ``headline(name)`` for ``None`` first.
 """
 
 from kglab.benchmark_pipeline.chunking import ChunkingRunner
@@ -62,7 +99,7 @@ class Benchmark:
     """Deduplication quality — precision/recall against gold duplicate pairs."""
 
     Chunking = ChunkingRunner
-    """Chunk boundary accuracy — F1 against gold chunk splits."""
+    """Entity preservation across splits, and boundary F1 if the gold has offsets."""
 
     Resolution = ResolutionRunner
     """Entity merging quality — cluster F1 against gold entity groups."""
@@ -97,8 +134,8 @@ class Benchmark:
             "  Benchmark.Dedup       — Document deduplication quality.\n"
             "                          Precision/recall/F1 against gold\n"
             "                          duplicate/non-duplicate pairs.\n\n"
-            "  Benchmark.Chunking    — Chunk boundary accuracy.\n"
-            "                          Boundary F1 against gold chunk splits.\n\n"
+            "  Benchmark.Chunking    — Entity preservation across chunk splits.\n"
+            "                          Boundary F1 only if the gold has offsets.\n\n"
             "  Benchmark.Extraction  — Entity extraction (NER) quality.\n"
             "                          Span-level precision/recall/F1\n"
             "                          against gold entity annotations.\n\n"
@@ -110,6 +147,8 @@ class Benchmark:
             "  Benchmark.RAG         — KG retrieval quality for RAG.\n"
             "                          Entity recall@k, relation path accuracy,\n"
             "                          and chunk retrieval against gold QA pairs.\n\n"
+            "A pipeline whose stage cannot be run alone is reported as\n"
+            "unsupported, with the reason and without metrics.\n\n"
             "Usage:\n"
             '  result = Benchmark.<Stage>(dataset="gold.jsonl").run(\n'
             '      pipelines={"label": MyPipeline()}\n'
