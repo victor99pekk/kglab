@@ -1,179 +1,98 @@
-# Knowledge Graph Generator — Usage Guide
+# Usage guide
 
-## Quick Start
+This guide lists common tasks. For a first walkthrough, start with the [tutorial](tutorial.md).
+
+## Install
+
+KGLab supports Python 3.11 and 3.12. Follow the [README](../README.md#install), then run commands with `uv run`, or activate `.venv`. The core install needs no model, GPU or server. The [list of extras](../README.md#optional-extras) shows what optional features need.
+
+## Command line
 
 ```bash
-# Using uv
-uv venv
-source .venv/bin/activate
-uv pip install -e "."
-python -m spacy download en_core_web_sm
-
-# Run with defaults on sample data
-kg-gen quick -i data/sample/
-
-# Run with config
-kg-gen run -c configs/pipelines/default.yaml
+kg-gen build --input a.jsonl --output a.json
+kg-gen add --graph a.json --input b.jsonl --output ab.json
+kg-gen export --graph ab.json --output ab.graphml
+kg-gen benchmark --dataset tiny --output report.json
+kg-gen --experiment CONFIG
 ```
 
-## CLI Commands
-
-### `kg-gen run`
-
-Full pipeline with configuration.
-
-| Option | Description |
+| Command | Result |
 |---|---|
-| `-i, --input` | Input file/directory (repeatable) |
-| `-c, --config` | Path to YAML config file |
-| `-o, --output` | Output directory (default: `./output`) |
-| `-l, --language` | `en` or `vi` (default: `en`) |
-| `--llm` / `--no-llm` | Enable LLM-based extraction |
-| `--chunk-method` | `none`, `fixed`, `sentence`, or `semantic` |
-| `--quality-method` | `none` or `heuristic` |
-| `--document-dedup-method` | Document-level dedup strategy |
-| `--dedup-method` | Chunk-level dedup strategy |
-| `--resolve-method` | `string` or multilingual `embedding` |
+| `build` | Reads documents and writes a new graph |
+| `add` | Reads a graph and new documents, and writes the combined graph to a new file |
+| `export` | Writes a GraphML file for other tools |
+| `benchmark` | Compares exact resolution with a variant that never merges mentions, on the packaged example |
+| `--experiment` | Runs an experiment from a YAML file |
 
-### `kg-gen quick`
+The first four commands use the same recipe as `Pipeline.local()`. To use your own steps, write a short Python program. `kg-gen --help` lists all options.
 
-Run with sensible defaults, no config needed.
+## Python tasks
 
-```bash
-kg-gen quick -i my_data.txt -o ./results
-```
+| Task | Code | Example |
+|---|---|---|
+| Read files | `datasets.from_paths(["posts.jsonl"])` | [Input data](input_data_format.md) |
+| Read another source | `recipe.build(my_generator())` | [02](../examples/02_custom_source.py) |
+| Change the resolver | `recipe.replace(resolver=my_resolver)` | [03](../examples/03_custom_resolver.py) |
+| Change the extractor | `recipe.replace(extractor=compose(entities, relations))` | [04](../examples/04_custom_extractor.py) |
+| Save an extraction | `save_extraction(recipe.extract(documents), "extraction.json")` | [05](../examples/05_reuse_extraction.py) |
+| Extend a graph | `recipe.add(graph, documents=new)` | [06](../examples/06_append_and_sqlite.py) |
+| Retrieve passages, export rows | Read `graph.facts` and their evidence | [07](../examples/07_retrieval_and_evidence.py) |
+| Review a saved result of another system | `load_predictions("result.json").describe()` | [08](../examples/08_saved_external_result.py) |
+| Compare methods | `benchmark.compare({"base": a, "trial": b}, dataset=data)` | [03](../examples/03_custom_resolver.py) |
 
-### `kg-gen curate`
+KGLab stops at the graph. Prompts, answer generation and model training belong to your own code. Example 07 shows how to take passages and reviewed rows from one saved graph.
 
-Build an immutable, audited corpus before LLM training or evaluation.
+## Storage
 
-```bash
-uv pip install -e ".[curation]"
-kg-gen curate -i raw_data/ -m manifest.yaml -o output/curated_datasets --device cuda
-```
+| Target | Complete copy | Use |
+|---|---|---|
+| `graph.save("graph.json")` | Yes | Default. Readable and easy to share. |
+| `graph.save(SQLiteStore("graph.db"))` | Yes | One database file, replaced as a whole. |
+| `graph.export("graph.graphml")` | No | Viewing in other graph tools. |
+| [Neo4j](neo4j_setup.md) | No | Browsing and queries on a server. |
 
-The manifest declares `en` or `vi`. Curate applies exact and MinHash deletion, BGE-M3 semantic review, sentence-safe 2,048-token records, and deterministic training shards. See `kglab/preprocess/curate/` for details.
+`Graph.load` reads both complete forms and checks them. A write either succeeds completely or leaves the old file as it was. An existing target is an error unless you pass `overwrite=True`.
 
-### `kg-gen scrape`
+Loading, extending and saving hold the whole graph in memory, for SQLite too.
 
-Collect robots-aware web pages into pipeline-ready JSONL with a provenance
-manifest and audit CSV:
+## Comparisons
 
-```bash
-uv sync --extra scraper
-kg-gen scrape --seed-file data/download_data/seeds/vietnamese_sources.txt \
-  --language vi --max-pages 50 -o data/scraped/vietnamese_demo
-```
+There are three kinds of measurement. They answer different questions:
 
-The KG loader retains scraper title, URL, license, domain, collection time,
-crawler identity, content hash, and inferred type on source graph nodes.
+| Question | Use | Needs |
+|---|---|---|
+| Which facts and merges are right, and what changed? | `benchmark.compare` | Labels for scores. Differences work without them. |
+| How does one step behave alone? | `Benchmark.<Stage>().run(...)` | Gold data for that step |
+| What shape does a graph have? | `kglab.kg_eval.metrics` and `structural` | Only the graph |
 
-### `kg-gen evaluate`
+Only the first one measures the facts of a whole graph. `overall_score` in older reports is an average of shape heuristics. It is not a quality score, and new code should not use it.
 
-Run quality evaluation on an existing KG.
+The stage benchmarks run only a step that the pipeline itself would run, and report `unsupported` for others. The [benchmarking notebook](../tutorial/benchmarking.ipynb) runs them and explains their numbers.
 
-```bash
-kg-gen evaluate -i output/knowledge_graph.json
-```
+## YAML experiments
 
-## Pipeline Stages
+`kg-gen --experiment CONFIG` runs one of the older pipelines on files and writes its graph and a summary to an output folder. See the [template](../experiments/kg/_template/config.yaml).
 
-1. **Ingest** — Load from TXT, JSON, CSV, JSONL; normalize text
-2. **Dedup & Quality Filter** — Remove low-quality and duplicate content
-3. **Extract** — NER + relation extraction → (subject, predicate, object) triples
-4. **Resolve** — Merge duplicate entity mentions
-5. **Build Graph & Export** — Construct directed graph, validate against ontology, export to multiple formats
+**Use a new output folder for every run.** At the start of a run, `BenchmarkRunner` deletes `metrics.json`, `results_summary.json` and `entity_duplicates.json` in the output folder, so that a failed run cannot show old numbers. The default folder is `results/` beside the YAML file. For `experiments/kg/001_baseline` it holds saved research results, so set another `output.dir` first.
 
-## Output Files
+## Move from older code
 
-| File | Description |
+`Baseline`, `Semantic` and the stage modules still work for existing programs. Use the recipe for new work.
+
+| Older | Now |
 |---|---|
-| `knowledge_graph.json` | Full KG with nodes, edges, entities, triples |
-| `knowledge_graph.graphml` | GraphML for Gephi / Cytoscape |
-| `neo4j_import/` | CSV files for Neo4j bulk import |
-| `metrics.json` | Quality evaluation metrics |
+| `from kglab.pipelines import Baseline` with `execute()` | `from kglab import Pipeline`, then `Pipeline.local().build(documents)` |
+| `from kglab.pipelines import Pipeline` (abstract class) | Unchanged. It is a different class than `kglab.Pipeline`. |
+| `from kglab._shared import Document` | `from kglab import Document` |
+| A subclass that overrides `build_kg` | `Pipeline.local().replace(...)` with one function |
+| `BuildConfig(method="sqlite")` | `graph.save(SQLiteStore("graph.db"))` |
+| `metrics.evaluate(...)["overall_score"]` | `benchmark.compare(...)` with labels. The key is no longer returned by default. |
+| `kg-gen` with `run`, `quick`, `curate`, `scrape` or `evaluate` | Removed. See [Command line](#command-line). |
 
-## Configuration
+Three changes can surprise you:
 
-Experiments are declared as YAML and run via `python main.py --experiment <path>`
-or `BenchmarkRunner`. See `experiments/kg/_template/config.yaml` for the full
-schema, and `configs/default_ontology.yaml` for the entity/relation schema.
+- **`Baseline()` with default settings now uses the local recipe.** It needs no spaCy model and finds only the two sentence shapes of the reference patterns. Any explicit preprocessing, extraction, resolution, linking or ontology setting selects the older steps for the whole run.
+- **The older steps drop short text.** With default settings, a document under 200 characters or 40 words is removed. A small test corpus can therefore give an empty graph.
+- **An old `knowledge_graph.json` cannot become a `Graph`.** It has no source offsets, so `Graph.load` rejects it. Build again from the source documents, or read it with `create_graph_store("json", path=...)`.
 
-```yaml
-name: "My Experiment"
-description: "What this experiment tests"
-
-pipeline:
-  variant: "baseline"        # key in PIPELINE_REGISTRY (baseline | semantic)
-  extraction:
-    mode: "composed"         # composed | joint
-    entity_method: "spacy"   # spacy | regex
-    relation_method: "ontology_rules"
-  resolution:
-    method: "string"         # string | embedding
-  build:
-    method: "networkx"
-
-input:
-  paths:
-    - "data/wikipedia/"
-
-output:
-  dir: "results/"
-```
-
-Preprocessing is configured in Python, not YAML — tune parameters with keyword
-arguments (`Baseline(chunk_target_tokens=200)`). The preprocessing architecture
-is fixed; override `preprocess()` in a subclass to change it. See *Preprocessing*
-in `docs/api_reference.md` and `tutorial/create_custom_pipeline.ipynb`.
-
-Every JSON export and `metrics.json` records the selected strategies and the
-document/chunk counts before and after quality filtering and deduplication.
-
-## Extending
-
-### Adding Vietnamese Support
-
-```bash
-uv sync --extra vi --extra llm
-
-# GraphGen quality path (does not require Underthesea at runtime)
-kg-gen run -l vi --llm -i vietnamese_data/
-
-# Offline path (requires Underthesea)
-kg-gen run -l vi --no-llm -i vietnamese_data/
-
-# Ready-to-run example configuration
-kg-gen run -c configs/pipelines/vietnamese.yaml
-
-# Fast, dependency-light alternative
-kg-gen run -c configs/pipelines/vietnamese_fast.yaml
-```
-
-Vietnamese names, descriptions, evidence, and source text remain Vietnamese.
-Entity types and structural predicates remain the same English schema identifiers
-used by English graphs. If Underthesea is missing, the offline path stops with an
-install command instead of exporting an empty graph.
-
-### Using Embedding-based Entity Resolution
-
-```bash
-uv pip install -e ".[embeddings]"
-# The resolver will automatically use sentence-transformers for better accuracy
-```
-
-### Using LLM-based Extraction
-
-```bash
-uv pip install -e ".[llm]"
-export OPENAI_API_KEY=your_key
-kg-gen run --llm -i data/
-```
-
-### Neo4j Export
-
-```bash
-uv pip install -e ".[neo4j]"
-# Update configs/pipelines/default.yaml: graph_backend: neo4j
-kg-gen run -c configs/pipelines/default.yaml
-```
+An extraction saved by another version of a step is not reused automatically. A different fingerprint makes `add` fail. Build again from the sources in that case.

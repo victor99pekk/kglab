@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "notice": "Hand-written file in the shape of a KGGen result. Not KGGen output and not a benchmark result.",
+  "run": {"id": "kggen-shape-example", "system": "none, written by hand"},
+  "corpus_digest": "1b1516454e4d2a2b84bfd9dc40032aac64f42f3415987a0c31be4cfc99d3ab6f",
+  "entities": ["Acme", "Alice", "Bob"],
+  "edges": ["is employed by", "works for"],
+  "relations": [
+    ["Alice", "is employed by", "Acme"],
+    ["Bob", "works for", "Acme"]
+  ]
+}

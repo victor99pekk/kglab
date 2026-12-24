@@ -1,133 +1,176 @@
 # KGLab
 
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-KGLab is a Python library for research in knowledge graph (KG) generation from raw text, to production-ready KGs for LLM training, graph-based retrieval, and other downstream KG related applications.
+KGLab is a Python library for research on building knowledge graphs from text. You combine small functions into a recipe, build a graph, and compare two recipes on the same documents. Every extracted fact cites the exact passage it came from.
 
-> The README is kept intentionally high-level; for detailed walkthroughs, see the [tutorials](tutorial/).
+It is for researchers who want to change one step, such as extraction or entity resolution, and see what that change did. The built-in extraction is a small reference method for a few English sentence shapes. Bring your own extractor for real text.
 
-It is designed to support:
+## Install
 
-- modular KG generation pipelines: swap chunking, extraction, resolution, and export stages without rewriting the pipeline (see Tutorial: [create_custom_pipeline.ipynb](tutorial/create_custom_pipeline.ipynb))
-- storage-agnostic execution: run locally or stream directly into disk-backend (e.g. Neo4j) (helpful when building large KGs) without changing the core graph-building logic (see Tutorial: [kg_storage_agnostic.ipynb](tutorial/kg_storage_agnostic.ipynb))
-- reproducible benchmarking: compare KG pipeline variants under a shared evaluation setup (see Tutorial: [benchmarking.ipynb](tutorial/benchmarking.ipynb))
-- production-ready KG generation pipelines for LLM training and RAG (see Tutorial: [kg_for_llm_training.ipynb](tutorial/kg_for_llm_training.ipynb))
-- multilingual support
-
-
-<details>
-<summary><strong> README contents</strong></summary>
-
-- [KGLab](#kglab)
-  - [Installation](#installation)
-  - [Quick start](#quick-start)
-  - [About the Project](#about-the-project)
-  - [Project layout](#project-layout)
-  - [Contributing](#contributing)
-  - [License](#license)
-
-</details>
-
-
-## Installation
-
-KGLab supports Python 3.10+ and uses uv for development installs.
+KGLab supports Python 3.11 and 3.12. Install it from a clone with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 git clone https://github.com/victor99pekk/kglab.git
 cd kglab
-uv venv
-source .venv/bin/activate
-uv pip install -e "."                # base library + core dependencies
+uv sync --locked
+uv run python examples/01_quickstart.py
 ```
 
-Useful extras:
+The last command needs no network, model or credentials. It ends with this output and leaves its files in a temporary folder:
 
-```bash
-uv pip install -e ".[embeddings]"    # semantic entity resolution
-uv pip install -e ".[llm]"           # LLM-based extraction
-uv pip install -e ".[neo4j]"         # Neo4j export/upload support
-uv pip install -e ".[curation]"      # corpus curation and audit tooling
+```text
+A+B: 2 documents, 2 chunks, 4 occurrences, 3 entities, 2 facts, 7 nodes
+  Alice works_at Acme, cited in A
+  Bob works_at Acme, cited in B
+A+B+C+D: 4 documents, 4 chunks, 6 occurrences, 3 entities, 2 facts, 11 nodes
+  Alice works_at Acme, cited in A, D
+  Bob works_at Acme, cited in B
+Reopened from SQLite without a difference: True
+Files: base.json, expanded.db, graph.graphml
 ```
 
-## Quick start
+> Do not run `pip install kglab`. The PyPI package with that name is an unrelated project.
 
-The simplest workflow is to download a small Wikipedia sample and then run a built-in pipeline on it:
+## Build a graph
 
 ```python
-from kglab.data import Data, RandomSampler
-from kglab.pipelines import Baseline
+from kglab import Graph, Pipeline, datasets
 
-Data.download(
-    "wikipedia",                     # dataset
-    path="data/wikipedia/",          # write to path
-    sampler=RandomSampler(count=10), # uniformly random sample 10 wiki articles
-)
+sample = datasets.tiny()
+recipe = Pipeline.local()
 
-# Builds the knowledge graph and writes the resulting artifact files to output_dir
-pipe = Baseline(
-    input_paths=["data/wikipedia/"],
-    output_dir="output/baseline/",
-)
+graph = recipe.build(sample.documents)
+graph.save("base.json")
+print(len(graph.entities), "entities,", len(graph.facts), "facts")
 
-pipe.execute()
+# Later, add new documents to the saved graph.
+expanded = recipe.add(Graph.load("base.json"), documents=sample.more_documents)
+print([len(fact.evidence) for fact in expanded.facts], "passages for each fact")
+expanded.export("graph.graphml")
 ```
 
-This runs the full pipeline lifecycle and writes graph artifacts to the output directory.
+```text
+3 entities, 2 facts
+[2, 1] passages for each fact
+```
+
+The two documents are "Alice works at Acme." and "Bob works at Acme.". The later batch repeats Alice's sentence, which adds a second passage to the same fact. It also contains "Alice never worked at Beta.", which adds no fact.
+
+For your own files, use `datasets.from_paths(["posts.jsonl"])`. For any other source, pass a generator of `Document` objects to `build`.
+
+## Compare two methods
+
+Replace one step and compare the result with the original. The first pipeline is the control.
+
+```python
+from kglab import benchmark
 
 
+def separate_mentions(mentions):
+    """Give every mention its own entity, so nothing is merged."""
+    return {mention.id: f"entity:{mention.id}" for mention in mentions}
 
-## About the Project
 
-<img src="figures/meta_award.png" alt="Meta Award" width="350" align="right"/>
+trial = recipe.replace(resolver=separate_mentions)
+report = benchmark.compare({"base": recipe, "trial": trial}, dataset=sample)
+print(report.summary())
+report.save("comparison.json")
+```
 
-KGLab began as a hackathon project at the **Vietnam AI Innovation Challenge** where we tackled the problem of creating a data management system for LLM training on vietnamese data. We built a pipeline that scrapes the web for vietnamesse text data, cleans it, generates a knowledge graph, and fine-tunes an LLM on it.
+```text
+2 pipeline(s) on 2 document(s). Control: base
+Labels: 2 facts, 4 occurrences
 
-The project won the **$5,000 USD Meta Prize** and has since been refactored into a research project for studying how knowledge graphs
+pipeline  entities  facts  precision  recall     f1  merges f1  seconds
+base             3      2      1.000   1.000  1.000      1.000    0.001
+trial            4      2      0.500   0.500  0.500      0.000    0.000
 
-<details>
-<summary><strong>More about hackathon...</strong></summary>
+trial: used the extraction of base, so its time excludes that work
+trial: 2 difference(s) from base (1 split, 1 endpoints_changed)
+```
 
-During the competition we tackled the goal of data management in LLM training on vietnamese data, where the task was to build a data management system. We chose to approach this problem by building a pipeline that scraped vietnamese websites for text data, and from this generates knowledge graph (insert why knowledge graph). We then wanted to prove that our knowledge graph enriched the training data. We did this by doing fine tuning an LLM (Qwen2.5-1.5B) on vietnamese text data. We compared three variants, (i) the original LLM-model, (ii) the LLM fine tuned on the vietnamese text data, not structured as a knowledge graph (we call this Flat below), and lastly (iii) the LLM fine tuned on the knowledge graph data. It was a small model fine tuned on a small set of text, but we saw that the variant fine tuned on the KG-data performed by far best in later benchmarking. Worth noting is that though these benchmarks show promise, it is far from enough to ensure a trend as the training data was too little as we didnt have time to perform better test duringt the 48 hours.
+`report.differences(limit=5)` lists each change with its source passage. Times vary between runs.
 
-| Metric | Base Model | KG-Trained (B) | Flat (C) | Improvement |
-|---|---|---|---|---|
-| **Factual Accuracy** | 2.7% | **18.1%** | 4.2% | 6.8× over base |
-| **Multi-hop Accuracy** | 2.7% | **18.1%** | 4.2% | 6.8× over base |
-| **Hallucination Rate** | 94% | **0%** | 36% | Eliminated entirely |
-| **Consistency Score** | 0.56 | **0.83** | 0.76 | +48% |
+## Command line
 
-> *(B) KG-Trained: fine-tuned on QA pairs from the knowledge graph. (C) Flat: QA pairs from the same documents without KG structuring.*
+Run these commands with `uv run`, or activate `.venv` first:
 
-These early results suggested that KG-structured training data could eliminate hallucinations and deliver 6.8× better factual accuracy, motivating further development into a general research toolkit.
+```bash
+kg-gen build --input a.jsonl --output a.json
+kg-gen add --graph a.json --input b.jsonl --output ab.json
+kg-gen export --graph ab.json --output ab.graphml
+kg-gen benchmark --dataset tiny --output report.json
+```
 
-</details>
+An input row needs a `text` field and should have an `id`, for example `{"id": "post-1", "text": "Alice works at Acme."}`. See [Input data](docs/input_data_format.md).
+
+## Read results with care
+
+**Scores need labels.** `datasets.tiny()` has two documents and complete labels, so a graph gets precision, recall and F1. It shows that scoring works. It is far too small to rank methods. A Wikipedia sample has no labels, so KGLab reports only counts and differences for it.
+
+**The reference patterns are narrow.** `Pipeline.local()` accepts whole English sentences of the form "PERSON works at ORG" and "PERSON founded ORG". It skips everything else, including negation, questions, other tenses and longer sentences. On the 12 Wikipedia articles in `tutorial/data/wikipedia/` it finds no facts at all. [Example 09](examples/09_labeled_and_unlabeled.py) shows both cases.
+
+**Other languages need your own steps.** The local chunker and extractor reject text that is not English.
+
+**A citation is not a proof.** It shows where a fact came from. Whether the passage supports the fact is a separate check.
+
+## Optional extras
+
+The core install covers everything above. Add an extra only for the feature that needs it, for example `uv sync --locked --extra data`.
+
+| Extra | Needed for |
+|---|---|
+| `data` | Downloading a Wikipedia sample with `datasets.wikipedia` |
+| `embeddings` | Embedding-based chunking, deduplication and resolution in older pipelines, and their stage benchmarks |
+| `neo4j` | [Uploading a graph to Neo4j](docs/neo4j_setup.md) |
+| `llm` | The older LLM extractors, which call a paid service with your own key |
+| `dev` | Tests and linting |
+
+`uv sync` removes extras that you do not name, so list all that you need in one command.
+
+## Learn more
+
+- [Examples](examples/README.md): nine short programs for custom sources, resolvers, extractors, storage and comparisons.
+- [Tutorial](docs/tutorial.md): one workflow, step by step.
+- [Usage guide](docs/usage.md): tasks, commands, and moving from older imports and files.
+- [Input data](docs/input_data_format.md) and [API reference](docs/api_reference.md).
+- [Notebooks](tutorial/): two that run offline, and two older research notebooks that need a Neo4j server.
 
 ## Project layout
 
 ```text
-kglab/                 # core library
-├── benchmark_pipeline/ # benchmark runners and result reporting
-├── data/               # dataset download and curation helpers
-├── kg_build/           # extraction, resolution, graph construction
-├── kg_eval/            # evaluation and validation utilities
-├── kg_export/          # export backends
-├── pipelines/          # baseline and custom pipeline variants
-├── preprocess/         # cleaning, chunking, deduplication, quality filtering
-├── _shared/            # config and shared types
-└── finetune/           # KG-to-training-data utilities
-
-ml/                    # ML experiments and training code
-experiments/           # reproducible KG and ML experiment configs
-configs/               # ontology and configuration defaults
-output/                # generated graph outputs and artifacts
+kglab/        library, see kglab/README.md
+examples/     runnable examples of the public API
+docs/         guides and reference
+tutorial/     notebooks and small Wikipedia samples
+experiments/  configurations and saved results of past research runs
+ml/           research code for model training, not part of the supported workflow
 ```
 
-## Contributing
+## Contributing and license
 
-Contributions are welcome. Please see [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions, code style expectations, and contribution workflow.
+See [CONTRIBUTING.md](CONTRIBUTING.md). KGLab is available under the [MIT License](LICENSE).
 
-## License
+## History
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+<img src="figures/meta_award.png" alt="Meta award from the Vietnam AI Innovation Challenge" width="260" align="right"/>
+
+KGLab began as a hackathon project at the Vietnam AI Innovation Challenge, where it won the $5,000 Meta Prize. The team collected Vietnamese web text, built a knowledge graph from it and fine-tuned a small language model. The project has since become a general library for graph construction. Web scraping, training and the Vietnamese workflow are not part of its supported features.
+
+<details>
+<summary>Results from the hackathon</summary>
+
+The team compared Qwen2.5-1.5B without fine-tuning, fine-tuned on question pairs from the graph, and fine-tuned on pairs from the same text without a graph.
+
+| Metric | Base model | Graph pairs | Text pairs |
+|---|---|---|---|
+| Factual accuracy | 2.7% | 18.1% | 4.2% |
+| Multi-hop accuracy | 2.7% | 18.1% | 4.2% |
+| Hallucination rate | 94% | 0% | 36% |
+| Consistency score | 0.56 | 0.83 | 0.76 |
+
+These numbers come from one small experiment in a 48-hour event. They have not been reproduced and do not support a general conclusion about training on graphs. This repository has no script that recreates them.
+
+</details>

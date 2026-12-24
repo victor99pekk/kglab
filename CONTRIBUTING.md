@@ -1,36 +1,43 @@
 # Contributing
 
-Thanks for contributing to KGLab.
+Thank you for contributing to KGLab.
 
-## Setup
+## Set up
+
+Use Python 3.12 for development. Changes must also work on 3.11.
 
 ```bash
 git clone https://github.com/victor99pekk/kglab.git
 cd kglab
-uv sync
-uv run python -m spacy download en_core_web_sm
-uv run pytest tests/ -v
+uv sync --locked --python 3.12 --extra dev
+uv run --no-sync python -m pytest -q -o addopts= --tb=short
 ```
 
-## Development workflow
+The tests need no network, credentials or downloaded model. Tests of optional features are skipped if their extra is not installed.
 
-- Use Python 3.10+
-- Keep public APIs typed and documented
-- Prefer small, focused changes
-- Add or update tests for behavior changes
-
-## Code quality
-
-Run these before opening a PR:
+## Before you open a pull request
 
 ```bash
-uv run ruff check kglab/ ml/ tests/
-uv run pytest tests/ -v
+uv run --no-sync ruff check kglab tests examples tools
+uv run --no-sync ruff format --check examples tests/test_examples.py
+uv run --no-sync python -m pytest -q -o addopts= --tb=short
+git diff --check
 ```
 
-## Adding new pipeline stages or components
+- Keep a change small and give it a test that would fail without it.
+- Add type hints and a docstring to public functions.
+- Use small fixtures, temporary folders and fake clients in tests.
+- Keep optional packages inside the module that needs them, so that `import kglab` works without them.
+- Do not commit credentials, generated graphs or downloaded data.
 
-Follow this pattern when extending the project:
+## Add a source or a step
 
-1. Add the new logic in the relevant pipeline stage-folders, in [kglab/preprocess](kglab/preprocess), [kglab/kg_build](kglab/kg_build), [kglab/kg_export](kglab/kg_export), (e.g. [kglab/kg_build/extract/entity](kglab/kg_build/extract/entity/) for new enitity extraction logic). If the new logic is language dependent add it in the language subfolder (e.g. [kglab/kg_build/extract/entity/en](kglab/kg_build/extract/entity/en/) for english)
-2. Use the new functions in a new pipeline variant or override an existing pipeline step where appropriate, [kglab/pipelines](kglab/pipelines).
+Most ideas need no change to KGLab. A source is a generator of documents, and a step is a function that you pass to `Pipeline.local().replace(...)`. Start from an [example](examples/README.md).
+
+Propose a built-in step if it is useful to many people, runs offline and has a deterministic result. Put a chunker in [kglab/preprocess](kglab/preprocess), and an extractor or resolver in [kglab/kg_build](kglab/kg_build). If you change what a built-in step returns, also raise its version, so that saved extractions are not reused by mistake. The version of the extractor `rules` is beside it. Those of the chunkers are in [checkpoint.py](kglab/pipelines/checkpoint.py).
+
+## Change the documentation
+
+`tests/test_examples.py` runs every example, and the Python blocks of the README, the guides and the offline notebooks. A `text` block after a Python block is its expected output. If a block cannot run offline, put `<!-- not run: reason -->` on the line above it. The test also checks local links and commands.
+
+Describe what the code does today. Do not claim that a method is better in general because of a small example.
