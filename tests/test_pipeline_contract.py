@@ -326,3 +326,14 @@ def test_partial_description_includes_effective_defaults():
     pipe = Pipeline.local().replace(extractor=partial(custom, "en", threshold=0.2))
     options = pipe.describe()["extractor"]["options"]
     assert options == {"language": "en", "threshold": 0.2, "password": "[redacted]"}
+
+
+def test_baseline_exposes_the_recipe_it_executes_and_preserves_legacy_options():
+    pipe = Baseline()
+    recipe = pipe.local_recipe
+    assert recipe is not None
+    assert recipe.chunker is sentences and recipe.extractor is rules and recipe.resolver is exact
+    assert pipe.build_kg([A, B])["snapshot"] == recipe.build([A, B]).snapshot
+    pipe.chunk_target_tokens = 20
+    assert pipe.local_recipe is None
+    assert Semantic().local_recipe is None

@@ -276,17 +276,24 @@ class Baseline(Pipeline):
         self.graph_store_options = graph_store_options or {}
         self._target_store = graph_store
         self._existing_store: GraphStore | None = None
-        self._ran_local = False
+        self._run_recipe: LocalPipeline | None = None
 
     @property
-    def _local(self) -> bool:
-        return not (
+    def local_recipe(self) -> LocalPipeline | None:
+        """Recipe used for plain documents, or None for configured legacy stages.
+
+        Stage benchmarks can inspect the same callables that build_kg executes.
+        Custom preprocessing may instead return pre-extracted records.
+        """
+        if (
             any(getattr(self, name) != default for name, default in _PREPROCESS_DEFAULTS.items())
             or self.extraction
             or self.resolution
             or self.linking
             or self._config.get("ontology_path")
-        )
+        ):
+            return None
+        return _DEFAULT_RECIPE
 
     @property
     def preprocess_summary(self) -> dict[str, Any]:
@@ -346,7 +353,7 @@ class Baseline(Pipeline):
     def preprocess(self) -> list[Document]:
         """Load original documents for the local recipe or run configured legacy stages."""
         self.free_raw_docs()
-        if self._local:
+        if self.local_recipe is not None:
             return list(from_paths(self.input_paths).documents)
 
         from kglab.preprocess import chunk, clean, dedup, link, load, quality
@@ -439,10 +446,10 @@ class Baseline(Pipeline):
         snapshot = None
         graph = None
         extra = {}
-        self._ran_local = self._local and not isinstance(chunks, PreprocessResult)
-        if self._ran_local:
-            assert not isinstance(chunks, PreprocessResult)
-            recipe = LocalPipeline.local()
+        recipe = self.local_recipe
+        self._run_recipe = None
+        if recipe is not None and not isinstance(chunks, PreprocessResult):
+            self._run_recipe = recipe
             saved = _saved_snapshot(previous, prior) if previous is not None else None
             if saved is not None:
                 built = recipe.add(Graph(saved), documents=chunks)
@@ -847,8 +854,8 @@ class Baseline(Pipeline):
         if ontology_path:
             manifest.ontology = {"path": str(ontology_path)}
 
-        if self._local and self.graph_store is not None and self._ran_local:
-            description = LocalPipeline.local().describe()
+        if self._run_recipe is not None and self.graph_store is not None:
+            description = self._run_recipe.describe()
             manifest.preprocess = {
                 "transforms": description["transforms"],
                 "chunker": description["chunker"],
@@ -899,8 +906,9 @@ class Baseline(Pipeline):
         return entities, triples
 
 
-# Configured legacy preprocessors retain their original stages. Keep the signature
-# as the single source of parameter defaults, including for changes after construction.
+_DEFAULT_RECIPE = LocalPipeline.local()
+# Read legacy defaults from the signature so changes to a setting after
+# construction are reflected when choosing which stages to run.
 _PREPROCESS_DEFAULTS = {
     name: parameter.default
     for name, parameter in signature(Baseline.__init__).parameters.items()
