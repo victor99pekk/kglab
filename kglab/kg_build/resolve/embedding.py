@@ -4,13 +4,20 @@ Exports: resolve_embedding
 """
 
 import logging
+import math
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import numpy as np
-
 logger = logging.getLogger(__name__)
+
+
+def _dot(left: Sequence[float], right: Sequence[float]) -> float:
+    # SentenceTransformer returns NumPy arrays. Keep their optimized dot product
+    # while allowing injected encoders to supply plain Python sequences.
+    if hasattr(left, "dot"):
+        return float(left.dot(right))
+    return math.fsum(a * b for a, b in zip(left, right, strict=True))
 
 
 def _string_similarity(a: str, b: str) -> float:
@@ -95,13 +102,19 @@ def resolve_embedding(
     if encoder is not None:
         embeddings = encoder(names)
     else:
-        # No silent degradation: embedding resolution genuinely needs
-        # sentence-transformers, so a missing install must crash loudly.
-        from sentence_transformers import SentenceTransformer
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise RuntimeError(
+                "Embedding resolution requires an encoder or uv sync --extra embeddings"
+            ) from exc
 
         model = SentenceTransformer(model_name)
         embeddings = model.encode(names, show_progress_bar=False)
 
+    if len(embeddings) != len(names):
+        raise ValueError("The encoder must return one vector per entity.")
+    norms = [math.hypot(*vector) for vector in embeddings]
     clusters: list[list[int]] = []
     assigned: set[int] = set()
 
@@ -119,11 +132,10 @@ def resolve_embedding(
                 continue
             if not _surface_compatible(names[i], names[j]):
                 continue
-            sim = float(
-                np.dot(embeddings[i], embeddings[j])
-                / (np.linalg.norm(embeddings[i]) * np.linalg.norm(embeddings[j]))
-            )
-            if sim >= threshold:
+            if not norms[i] or not norms[j]:
+                continue
+            dot = _dot(embeddings[i], embeddings[j])
+            if dot / (norms[i] * norms[j]) >= threshold:
                 cluster.append(j)
                 assigned.add(j)
         clusters.append(cluster)

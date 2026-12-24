@@ -2,17 +2,23 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, integration/kglab]
   pull_request:
-    branches: [main]
+    branches: [main, integration/kglab]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  # ── Pipeline tests — every commit, every Python version ───────────────
-  test:
+  core:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,24 +26,44 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v5
         with:
+          version: "0.11.29"
           enable-cache: true
-      - run: uv sync --extra dev --extra gnn
-      - run: uv run python -m spacy download en_core_web_sm
-      - run: uv run pytest tests/ -v
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync ruff check kglab tests examples tools main.py ml
+      - name: Run the complete offline suite
+        env:
+          UV_OFFLINE: "1"
+        run: uv run --no-sync python -m pytest -q -rs -o addopts= --tb=short
+      - name: Check release contents and run the installed-user workflow in a second venv
+        run: |
+          wheel_dir="$(mktemp -d)"
+          uv build --wheel --out-dir "$wheel_dir"
+          uv run --no-sync python - "$wheel_dir"/*.whl <<'PY'
+          import sys
+          from email.parser import BytesParser
+          from pathlib import Path
+          from zipfile import ZipFile
 
-  # ── Lint ──────────────────────────────────────────────────────────────
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/ruff-action@v3
-        with:
-          args: check
+          _, wheel = sys.argv
+          with ZipFile(wheel) as archive:
+              names = archive.namelist()
+              excluded = ("ml/", "kglab/models/", "kglab/pipelines/llm/", "experiments/")
+              assert not any(name.startswith(excluded) for name in names)
+              assert "kglab/kg_build/build/assemble.py" in names
+              for gold in Path("kglab/benchmark_pipeline/data").glob("*.jsonl"):
+                  assert archive.read(gold.as_posix()) == gold.read_bytes()
+              (metadata,) = (name for name in names if name.endswith(".dist-info/METADATA"))
+              requires = BytesParser().parsebytes(archive.read(metadata)).get_all("Requires-Dist", [])
+              base = sorted(req for req in requires if ";" not in req)
+              assert base == ["networkx>=3.2", "pyyaml>=6.0"], base
+          PY
+          uv run --no-sync python tools/check_wheel.py "$wheel_dir"/*.whl
+      - name: Type check
+        continue-on-error: true
+        run: uv run --no-sync mypy --python-version "$UV_PYTHON" kglab ml --ignore-missing-imports
 
-  # ── Type check (non-blocking) ─────────────────────────────────────────
-  typecheck:
+  neo4j:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,6 +71,27 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
         with:
+          version: "0.11.29"
           enable-cache: true
-      - run: uv sync --extra dev
-      - run: uv run mypy kglab/ ml/ --ignore-missing-imports
+      - run: uv sync --locked --python 3.12 --extra dev --extra neo4j
+      - name: Exercise the installed driver with fake connections
+        env:
+          UV_OFFLINE: "1"
+        run: |
+          uv run --no-sync python -c "import neo4j"
+          uv run --no-sync python -m pytest -q -rs -o addopts= --tb=short tests/test_neo4j_upload.py tests/test_graph_store.py
+
+  topic-classification:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.29"
+          enable-cache: true
+      - run: uv sync --locked --python 3.12 --extra dev --extra gnn
+      - run: uv run --offline --no-sync python -m pytest -q -rs -o addopts= --tb=short tests/test_topic_classification.py
