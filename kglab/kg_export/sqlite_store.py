@@ -58,7 +58,7 @@ def _transaction(path: Path, *, write: bool) -> Iterator[sqlite3.Connection]:
         raise
 
 
-def _check_schema(db: sqlite3.Connection) -> tuple:
+def _check_schema(db: sqlite3.Connection) -> tuple[str | None, str]:
     if db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID:
         raise ValueError("Expected a KGLab SQLite snapshot database")
     version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -78,7 +78,7 @@ def _check_schema(db: sqlite3.Connection) -> tuple:
     header = db.execute("SELECT fingerprint, input_digest FROM kglab_snapshot").fetchone()
     if header is None:
         raise ValueError("Missing SQLite snapshot header")
-    return header
+    return header[0], header[1]
 
 
 def _write(db: sqlite3.Connection, snapshot: Snapshot) -> None:
