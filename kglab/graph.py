@@ -211,7 +211,7 @@ def restore_manual(previous: Graph, rebuilt: Graph) -> Graph:
     A custom resolver may otherwise have reused its ID for a different group.
     """
     reviews = []
-    endpoints = set()
+    endpoints: set[str] = set()
     for fact in previous.facts:
         manual = tuple(e for e in fact.evidence if e.chunk_id is None)
         if manual:
