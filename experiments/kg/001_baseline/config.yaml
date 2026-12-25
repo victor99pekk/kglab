@@ -1,41 +1,11 @@
-# Experiment 001 — Baseline (spaCy extraction + string resolution)
-
-name: "001 — Baseline pipeline"
-description: >
-  Establish baseline knowledge graph quality metrics using the default
-  spaCy-based entity extraction and string-similarity resolution pipeline.
-  This serves as a reference point for comparing LLM-based extraction,
-  embedding-based resolution, and other improvements.
+name: "001 — Local baseline"
+description: Build a graph from the first two packaged documents with English rules and exact resolution.
 
 pipeline:
-  variant: "baseline"
-  extraction:
-    mode: "composed"
-    entity_method: "spacy"
-    entity_options:
-      model_name: "en_core_web_sm"
-    relation_method: "ontology_rules"
-  resolution:
-    method: "string"
-    threshold: 0.85
-  build:
-    method: "networkx"
-    graphml: false
-
+  variant: baseline
 input:
-  paths:
-    - "data/wikipedia/"
   dataset:
-    name: "wikipedia"
-    params:
-      sampler:
-        type: "degree"
-        count: 2
-        target_degree: 1
-
-neo4j:
-  upload: false
-  clear: false
-
-evaluation:
-  llm_judge: false
+    name: tiny
+output:
+  # Paths are relative to this file. Pick a fresh directory for each run.
+  dir: outputs

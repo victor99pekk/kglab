@@ -1,27 +1,58 @@
-"""KGLab — Research toolkit for building high-quality KGs for LLM training.
+"""Build and compare knowledge graphs offline.
 
-Quick start::
+from kglab import Pipeline, datasets
 
-    from kglab.pipelines import Baseline
-
-    pipe = Baseline(input_paths=["data/"], output_dir="output/")
-    pipe.execute()  # preprocess → build_kg → evaluate → export
-
-Key modules::
-
-    pipelines/    — Swappable KG pipeline variants (Baseline + custom)
-    preprocess/   — Raw text → clean, deduplicated chunks (load, clean, chunk, quality, dedup)
-    kg_build/     — Chunks → Knowledge Graph (extract → resolve → build)
-    kg_eval/      — KG quality evaluation & structural audits
-    kg_export/    — KG → JSON / GraphML / Neo4j / RDF / Cytoscape
-    benchmark_pipeline/ — Reproducible experiment runner with config-driven results
-    finetune/     — KG → QA training data → fine-tuned LLM
-    data/         — Download & enrich supported datasets
-    _shared/      — Config, identity, and common types (zero dependencies)
-
-See ``docs/tutorial.md`` for a full walkthrough and ``docs/api_reference.md``
-for the complete API.
+graph = Pipeline.local().build(datasets.tiny().documents)
+graph.validate()
 """
 
+# The comparison report records the package version.
 __version__ = "0.1.0"
-__all__ = ["__version__"]
+
+from kglab import benchmark_pipeline as benchmark
+from kglab import data as datasets
+from kglab._shared.records import (
+    Candidate,
+    Chunk,
+    Dataset,
+    Entity,
+    Evidence,
+    Extraction,
+    Fact,
+    Labels,
+    Mention,
+    Snapshot,
+    make_chunk,
+    make_mention,
+)
+from kglab._shared.types import Document
+from kglab.graph import Graph
+from kglab.kg_build.extract.local import compose
+from kglab.kg_export.sqlite_store import SQLiteStore
+from kglab.pipelines.checkpoint import load_extraction, save_extraction
+from kglab.pipelines.local_pipeline import Pipeline
+
+__all__ = [
+    "__version__",
+    "Candidate",
+    "Chunk",
+    "Dataset",
+    "Document",
+    "Entity",
+    "Evidence",
+    "Extraction",
+    "Fact",
+    "Graph",
+    "Labels",
+    "Mention",
+    "Pipeline",
+    "SQLiteStore",
+    "Snapshot",
+    "benchmark",
+    "compose",
+    "datasets",
+    "load_extraction",
+    "make_chunk",
+    "make_mention",
+    "save_extraction",
+]
