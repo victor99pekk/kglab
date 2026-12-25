@@ -20,7 +20,6 @@ import sysconfig
 import tempfile
 import unittest
 import zipfile
-from functools import cache
 from importlib.metadata import version
 from pathlib import Path
 from unittest import mock
@@ -39,26 +38,30 @@ PUBLIC = [
     "Document",
     "Entity",
     "Evidence",
+    "Extraction",
     "Fact",
     "Graph",
     "Labels",
     "Mention",
     "Pipeline",
     "SQLiteStore",
+    "Snapshot",
     "benchmark",
     "compose",
     "datasets",
     "load_extraction",
+    "make_chunk",
     "make_mention",
     "save_extraction",
 ]
-COMMANDS = ("build", "add", "export", "benchmark")
 
 #: Packages from the optional extras, and spaCy, which the default recipe never needs.
 OPTIONAL = [
     "bs4",
     "datasets",
+    "datasketch",
     "deepeval",
+    "dotenv",
     "faiss",
     "ftfy",
     "huggingface_hub",
@@ -263,23 +266,8 @@ def kg_gen(*args, cwd):
     return run_python(LAUNCH, script, *args, cwd=cwd)
 
 
-@cache
-def a09_is_missing():
-    """True only if there is no root name and no new command, so a partial surface fails."""
-    if any(hasattr(kglab, name) for name in PUBLIC):
-        return False
-    with tempfile.TemporaryDirectory() as empty:
-        return all(
-            f"unrecognized arguments: {command}"
-            in kg_gen(command, "--input", "none.jsonl", "--output", "none.json", cwd=empty).stderr
-            for command in COMMANDS
-        )
-
-
 class ReleaseWorkflow(unittest.TestCase):
     def setUp(self):
-        if a09_is_missing():
-            self.skipTest("A09 not merged: kglab has no public root names or new commands")
         # Spaces and non-ASCII letters must work in every path.
         scratch = Path(tempfile.mkdtemp(prefix="kglab release ü "))
         self.addCleanup(shutil.rmtree, scratch)
@@ -812,7 +800,14 @@ later.save(store, overwrite=True)
         assert done.returncode == 0, done.stderr
         (summary,) = self.scratch.rglob("results_summary.json")
         result = json.loads(summary.read_text(encoding="utf-8"))
-        assert result["metrics"]["num_triples"] > 0
+        metrics = result["metrics"]
+        assert (metrics["num_entities"], metrics["num_triples"], metrics["num_nodes"]) == (3, 2, 7)
+        assert metrics["facts"]["status"] == "no_labels"
+        expected = kglab.Pipeline.local().build(kglab.datasets.tiny().documents)
+        saved = kglab.Graph.load(copy / "outputs" / "knowledge_graph.json")
+        assert saved.snapshot == expected.snapshot
+        self.refused("--experiment", config)
+        assert json.loads(summary.read_text(encoding="utf-8")) == result
         # Paths in a config are relative to the config, not to the caller.
         assert list(elsewhere.iterdir()) == []
 
@@ -856,6 +851,22 @@ class WheelCheckTool(unittest.TestCase):
         assert "not a wheel" in self.rejected(self.folder / "text.whl")
         assert "expected kglab" in self.rejected(self.wheel("other"))
 
+    def test_empty_workflow_cannot_pass_on_packaging_checks_alone(self):
+        cases = self.folder / "empty.py"
+        cases.write_text(
+            "import unittest\nclass ReleaseWorkflow(unittest.TestCase): pass\n", encoding="utf-8"
+        )
+        result = self.folder / "results.json"
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", self.load().RUN_CASES, cases, result],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode != 0
+        assert "No workflow checks discovered" in done.stderr
+        assert not result.exists()
+
     def test_incomplete_results_fail(self):
         tool = self.load()
         passed = tool.Row("a", "as expected", "PASS")
@@ -870,6 +881,10 @@ class WheelCheckTool(unittest.TestCase):
         assert [row.status for row in rows] == ["FAIL", "FAIL"]
         assert "ml" in rows[0].observation
         assert "tiny.json" in rows[1].observation
+        for stale in ("kglab/models/old.py", "kglab/pipelines/llm/old.py"):
+            row, _ = self.load().check_contents(self.wheel("kglab", "kglab/__init__.py", stale))
+            assert row.status == "FAIL"
+            assert stale in row.observation
 
     def test_another_installed_package_is_refused(self):
         tool = self.load()

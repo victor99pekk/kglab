@@ -110,7 +110,13 @@ spec = importlib.util.spec_from_file_location("release_cases", source)
 cases = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = cases
 spec.loader.exec_module(cases)
-unittest.defaultTestLoader.loadTestsFromTestCase(cases.ReleaseWorkflow).run(Result())
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(cases.ReleaseWorkflow)
+expected = suite.countTestCases()
+suite.run(Result())
+if not expected:
+    raise RuntimeError("No workflow checks discovered")
+if len(rows) != expected:
+    raise RuntimeError(f"Expected {expected} workflow checks, recorded {len(rows)}")
 with open(output, "w", encoding="utf-8") as handle:
     json.dump(rows, handle)
 """
@@ -147,12 +153,16 @@ def check_contents(wheel: Path) -> list[Row]:
     with zipfile.ZipFile(wheel) as archive:
         names = [n for n in archive.namelist() if not n.endswith("/")]
     top = {n.split("/")[0] for n in names if ".dist-info/" not in n}
+    excluded = ("kglab/models/", "kglab/pipelines/llm/")
+    unexpected = [n for n in names if n.startswith(excluded)]
     missing = [n for n in RESOURCES if n not in names]
     return [
         Row(
             "The wheel holds only the kglab package",
-            f"top level: {', '.join(sorted(top))}",
-            "PASS" if top == {"kglab"} else "FAIL",
+            f"excluded file: {unexpected[0]}"
+            if unexpected
+            else f"top level: {', '.join(sorted(top))}",
+            "PASS" if top == {"kglab"} and not unexpected else "FAIL",
         ),
         Row(
             "The packaged ontology and tiny dataset are included",
