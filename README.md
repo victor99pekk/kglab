@@ -15,10 +15,10 @@ KGLab supports Python 3.11 and 3.12. Install it from a clone with [uv](https://d
 git clone https://github.com/victor99pekk/kglab.git
 cd kglab
 uv sync --locked
-uv run python examples/01_quickstart.py
+uv run --no-sync python examples/01_quickstart.py
 ```
 
-The last command needs no network, model or credentials. It ends with this output and leaves its files in a temporary folder:
+The example runs offline and needs no model or credentials. It writes files to a temporary directory and prints the following results.
 
 ```text
 A+B: 2 documents, 2 chunks, 4 occurrences, 3 entities, 2 facts, 7 nodes
@@ -123,7 +123,11 @@ The core install covers everything above. Add an extra only for the feature that
 | Extra | Needed for |
 |---|---|
 | `data` | Downloading a Wikipedia sample with `datasets.wikipedia` |
-| `embeddings` | Embedding-based chunking, deduplication and resolution in older pipelines, and their stage benchmarks |
+| `dedup` | MinHash deduplication in older pipelines |
+| `spacy` | spaCy extraction in older pipelines. Install the selected model separately. |
+| `embeddings` | Embedding-based chunking, semantic deduplication and resolution |
+| `curation` | Optional model-based text curation |
+| `scraper` | Optional link enrichment for saved Wikipedia articles |
 | `neo4j` | [Uploading a graph to Neo4j](docs/neo4j_setup.md) |
 | `llm` | The older LLM extractors, which call a paid service with your own key |
 | `dev` | Tests and linting |

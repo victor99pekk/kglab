@@ -71,9 +71,28 @@ The stage benchmarks run only a step that the pipeline itself would run, and rep
 
 ## YAML experiments
 
-`kg-gen --experiment CONFIG` runs one of the older pipelines on files and writes its graph and a summary to an output folder. See the [template](../experiments/kg/_template/config.yaml).
+Run the [offline example](../experiments/kg/001_baseline/config.yaml) from the repository root.
 
-**Use a new output folder for every run.** At the start of a run, `BenchmarkRunner` deletes `metrics.json`, `results_summary.json` and `entity_duplicates.json` in the output folder, so that a failed run cannot show old numbers. The default folder is `results/` beside the YAML file. For `experiments/kg/001_baseline` it holds saved research results, so set another `output.dir` first.
+```bash
+uv run --locked kg-gen --experiment experiments/kg/001_baseline/config.yaml
+```
+
+This builds three entities and two facts from the first two documents of the tiny dataset. The command creates `outputs/` beside the YAML file. It refuses to overwrite an existing directory. The saved research in `results/` is separate.
+
+For your own experiment, use a YAML file like this one. Paths resolve relative to the file, even when you run the command from another directory.
+
+```yaml
+name: local posts
+input:
+  paths: [posts.jsonl]
+pipeline:
+  variant: baseline
+  build: {method: sqlite, graphml: true}
+output:
+  dir: posts-run
+```
+
+Choose either `input.paths` or `input.dataset: {name: tiny}`. The example above writes matching JSON and SQLite snapshots, a GraphML view, metrics, a run manifest and a results summary. Reopen `knowledge_graph.db` with `Graph.load(SQLiteStore(path))`. The CLI uses `results/` if you omit `output.dir`. Pick a new directory for every run. Direct Python calls to the older `BenchmarkRunner` may replace files.
 
 ## Move from older code
 
@@ -92,7 +111,7 @@ The stage benchmarks run only a step that the pipeline itself would run, and rep
 Three changes can surprise you:
 
 - **`Baseline()` with default settings now uses the local recipe.** It needs no spaCy model and finds only the two sentence shapes of the reference patterns. Any explicit preprocessing, extraction, resolution, linking or ontology setting selects the older steps for the whole run.
-- **The older steps drop short text.** With default settings, a document under 200 characters or 40 words is removed. A small test corpus can therefore give an empty graph.
-- **An old `knowledge_graph.json` cannot become a `Graph`.** It has no source offsets, so `Graph.load` rejects it. Build again from the source documents, or read it with `create_graph_store("json", path=...)`.
+- **The older steps drop short text.** With default settings, a document under 200 characters or 40 words is removed. If no documents or chunks survive, the run stops with an error. Use the local recipe for short inputs.
+- **Check the snapshot when loading older files.** Current local experiments include a complete snapshot. `Graph.load` validates the graph and its citations against that snapshot. For older files without extraction records, rebuild from the sources or use `create_graph_store("json", path=...)` for read access.
 
 An extraction saved by another version of a step is not reused automatically. A different fingerprint makes `add` fail. Build again from the sources in that case.

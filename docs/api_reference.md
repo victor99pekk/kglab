@@ -4,9 +4,9 @@ The first part covers the supported interface, which you import from `kglab`. Th
 
 ```python
 from kglab import (
-    Candidate, Chunk, Dataset, Document, Entity, Evidence, Fact, Graph, Labels, Mention,
-    Pipeline, SQLiteStore, benchmark, compose, datasets, load_extraction, make_mention,
-    save_extraction,
+    Candidate, Chunk, Dataset, Document, Entity, Evidence, Extraction, Fact, Graph, Labels,
+    Mention, Pipeline, SQLiteStore, Snapshot, benchmark, compose, datasets, load_extraction,
+    make_chunk, make_mention, save_extraction,
 )
 ```
 
@@ -135,7 +135,7 @@ Limits:
 - `entity_preservation` is `None` if nothing was split. Fewer splits make a high value easier, and it does not judge where the splits are.
 - `boundary_f1` is `None` unless the gold data has explicit `boundaries` offsets.
 - A step that the pipeline does not run by itself is reported as `unsupported`, with a reason and no metrics. `Pipeline.local()` supports `Chunking` and `Extraction`, and also `Resolution` if the gold data has text and mention offsets.
-- A `Baseline` with older preprocessing settings, and `Semantic`, chunk and deduplicate with an embedding model. Their chunking and dedup benchmarks need the `embeddings` extra, and the model is downloaded on first use.
+- A `Baseline` with older preprocessing settings, and `Semantic`, chunk and deduplicate with an embedding model. Their chunking and layered dedup benchmarks need `embeddings` and `dedup`, and the model is downloaded on first use.
 - `best_pipeline()` returns a name even if no pipeline has a result. Check `headline(name)` for `None` first.
 
 The gold files are part of the package. `benchmark.bundled_data_dir()` returns their folder.
@@ -169,7 +169,7 @@ With default settings, `Baseline` uses the local recipe. Any of these settings s
 | `doc_dedup_threshold`, `chunk_dedup_threshold` | 0.85 by default | The `embeddings` extra |
 | `ontology_path` | A YAML file. The packaged ontology is the default. | |
 
-The configuration classes are in `kglab._shared.stage_config`. Since these steps run together, a run with any of them needs the requirements of the default older steps too: the `embeddings` extra, and the spaCy model `en_core_web_sm` unless `entity_method="regex"`. Install the model with `uv run python -m spacy download en_core_web_sm`.
+The configuration classes are in `kglab._shared.stage_config`. For the older pipeline use `uv sync --locked --extra embeddings --extra dedup --extra spacy`. The default spaCy extractor also requires the `en_core_web_sm` model. Install it separately in that environment, or choose `entity_method="regex"` for model-free entity extraction.
 
 `Semantic` is a preset with `en_core_web_lg` and embedding resolution. `StreamingPipeline` is an abstract class for writing to Neo4j while building.
 
@@ -180,11 +180,10 @@ To change a preprocessing step, override `preprocess()` in a subclass. `PIPELINE
 `kglab.preprocess` has the namespaces `load`, `clean`, `quality`, `dedup`, `chunk` and `link`:
 
 ```python
-from kglab.preprocess import chunk, clean, dedup, load, quality
+from kglab.preprocess import chunk, clean, load, quality
 
 documents = clean.normalize(load.from_paths(["notes.jsonl"]))
 documents = quality.filter(documents, min_chars=10, min_words=3)
-documents = dedup.remove_duplicates(documents, method="minhash", threshold=0.85)
 print(len(chunk.by_sentence(documents, target_tokens=450, overlap_tokens=60)), "chunk")
 ```
 
@@ -192,13 +191,13 @@ print(len(chunk.by_sentence(documents, target_tokens=450, overlap_tokens=60)), "
 1 chunk
 ```
 
-`dedup.remove_duplicates` uses `layered` by default. The methods `layered` and `semantic`, and `chunk.by_semantic`, need the `embeddings` extra. `load.from_paths` accepts empty text and repeated IDs, which `datasets.from_paths` rejects. Cleaning changes the text, so offsets then no longer refer to the original.
+For MinHash, install `uv sync --locked --extra dedup` and call `dedup.remove_duplicates(documents, method="minhash")` from `kglab.preprocess`. The default `layered` method also uses MinHash. The methods `layered` and `semantic`, and `chunk.by_semantic`, need the `embeddings` extra. `load.from_paths` accepts empty text and repeated IDs, which `datasets.from_paths` rejects. Cleaning changes the text, so offsets then no longer refer to the original.
 
 ### Shape heuristics
 
 `kglab.kg_eval.structural.run(graph, entities, triples, ontology_path=None)` reports degrees, connectivity and similar values. `metrics.evaluate(graph, entities, triples)` reports completeness, duplication and similar heuristics. They describe the shape of a graph and do not say whether its facts are right.
 
-`metrics.evaluate` no longer returns `overall_score`. Pass `legacy_overall_score=True` for old reports. The report then has `overall_score_mode="legacy_heuristic"`. `evaluate_kg` and `BenchmarkResult.overall_score` still include this average for compatibility.
+`metrics.evaluate` no longer returns `overall_score`. Pass `legacy_overall_score=True` for old reports. The report then has `overall_score_mode="legacy_heuristic"`. For legacy graphs `evaluate_kg` can still include that average. For snapshots it reports counts and marks unlabeled scores as unavailable. Check the metrics directly since the old `BenchmarkResult.overall_score` property returns zero for a missing key.
 
 `AccuracyEvaluator(llm_client=...)` asks a language model for a judgment. Its result depends on that model and is not a replacement for labels.
 
@@ -206,7 +205,7 @@ print(len(chunk.by_sentence(documents, target_tokens=450, overlap_tokens=60)), "
 
 `BenchmarkRunner(pipeline, input_paths, output_dir, ...)` runs one older pipeline on files and measures its shape. `BenchmarkRunner.from_config(ExperimentConfig.from_yaml(path))` reads the settings from YAML.
 
-**It deletes `metrics.json`, `results_summary.json` and `entity_duplicates.json` in the output folder before each run.** Use a new folder to keep earlier results.
+A direct call to `BenchmarkRunner.run()` removes previous metrics, summaries and duplicate reports from its output folder. The [experiment CLI](usage.md#yaml-experiments) requires a fresh folder and rejects existing ones before invoking the runner.
 
 ### Exports
 

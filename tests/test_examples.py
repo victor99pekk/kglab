@@ -22,9 +22,7 @@ from zipfile import ZipFile
 import pytest
 
 import kglab
-from kglab import data as datasets
-from kglab.kg_export.snapshot import load_json
-from kglab.pipelines.local_pipeline import Pipeline
+from kglab import Graph, Pipeline, SQLiteStore, datasets
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
@@ -47,16 +45,7 @@ GUIDES = [
 ]
 PAGES = [*GUIDES, *NOTEBOOKS]
 
-ROOT_NAMES = {
-    "Candidate", "Chunk", "Dataset", "Document", "Entity", "Evidence", "Fact", "Graph",
-    "Labels", "Mention", "Pipeline", "SQLiteStore", "benchmark", "compose", "datasets",
-    "load_extraction", "make_mention", "save_extraction",
-}  # fmt: skip
-MISSING = sorted(name for name in ROOT_NAMES if not hasattr(kglab, name))
-#: Skips only while the public names of A09 are absent, and runs by itself afterwards.
-needs_root_exports = pytest.mark.skipif(
-    bool(MISSING), reason=f"A09 is not merged: kglab does not export {', '.join(MISSING)}"
-)
+ROOT_NAMES = set(kglab.__all__)
 
 COMMANDS = {
     "build": {"--input", "--output"},
@@ -170,7 +159,6 @@ def run_offline(run, script: Path, *args, cwd: Path) -> str:
     return run(launcher, script, *args, cwd=cwd).stdout
 
 
-@needs_root_exports
 @pytest.mark.parametrize("example", EXAMPLES, ids=lambda path: path.stem)
 def test_example_prints_its_expected_output(run, tmp_path, example):
     cwd, output = tmp_path / "work", tmp_path / "out put"
@@ -189,9 +177,7 @@ def runnable_pages() -> list:
     for page in PAGES:
         code = [code for code, _, reason in blocks(page) if reason is None]
         if code:
-            uses_root = re.search(r"(?m)^\s*from kglab import ", "\n".join(code))
-            marks = [needs_root_exports] if uses_root else []
-            pages.append(pytest.param(page, id=page.relative_to(ROOT).as_posix(), marks=marks))
+            pages.append(pytest.param(page, id=page.relative_to(ROOT).as_posix()))
     return pages
 
 
@@ -212,7 +198,6 @@ def test_published_blocks_run_in_order(run, tmp_path, page):
             assert without_seconds(output) == without_seconds(text), code
 
 
-@needs_root_exports
 def test_documented_commands_agree_with_python(run, tmp_path):
     sample = datasets.tiny()
     for name, documents in (("a", sample.documents), ("b", sample.more_documents)):
@@ -220,23 +205,39 @@ def test_documented_commands_agree_with_python(run, tmp_path):
         (tmp_path / f"{name}.jsonl").write_text(
             "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
         )
-    commands = [line for line in documented_commands(ROOT / "README.md") if "--input" in line]
-    commands += [line for line in documented_commands(ROOT / "README.md") if line not in commands]
+    commands = documented_commands(ROOT / "README.md")
     assert [line.split()[1] for line in commands] == ["build", "add", "export", "benchmark"]
     for command in commands:
         run("-m", "kglab.cli", *command.split()[1:], cwd=tmp_path)
 
     recipe = Pipeline.local()
     base = recipe.build(sample.documents)
-    assert load_json(tmp_path / "a.json") == base.snapshot
+    assert Graph.load(tmp_path / "a.json").snapshot == base.snapshot
     expanded = recipe.add(base, documents=sample.more_documents)
-    assert load_json(tmp_path / "ab.json") == expanded.snapshot
+    assert Graph.load(tmp_path / "ab.json").snapshot == expanded.snapshot
     assert (tmp_path / "ab.graphml").stat().st_size
     report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
-    assert [result["metrics"]["facts"]["f1"] for result in report["results"].values()] == [1, 0.5]
+    results = report["results"]
+    assert set(results) == {"exact", "per_occurrence"}
+    assert results["exact"]["metrics"]["facts"]["f1"] == 1
+    assert results["per_occurrence"]["metrics"]["facts"]["f1"] == 0.5
+    assert results["per_occurrence"]["shared_with"] == "exact"
 
 
-# ── Checks that need no root exports ───────────────────────────
+def test_documented_yaml_exports_the_same_graph(run, tmp_path):
+    usage = markdown(ROOT / "docs/usage.md")
+    (example,) = re.findall(r"```yaml\n(.*?)```", usage, re.DOTALL)
+    config = tmp_path / "config.yaml"
+    config.write_text(example, encoding="utf-8")
+    (tmp_path / "posts.jsonl").write_text(
+        '{"id": "A", "text": "Alice works at Acme."}\n', encoding="utf-8"
+    )
+    run("-m", "kglab.cli", "--experiment", config, cwd=tmp_path)
+    output = tmp_path / "posts-run"
+    saved = Graph.load(output / "knowledge_graph.json")
+    assert len(saved.snapshot.facts) == 1
+    assert Graph.load(SQLiteStore(output / "knowledge_graph.db")).snapshot == saved.snapshot
+    assert (output / "knowledge_graph.graphml").stat().st_size
 
 
 def documented_commands(page: Path) -> list[str]:
