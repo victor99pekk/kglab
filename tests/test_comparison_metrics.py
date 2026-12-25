@@ -21,12 +21,14 @@ from kglab._shared.records import (
     make_mention,
 )
 from kglab._shared.types import Document
+from kglab.benchmark_pipeline import BenchmarkRunner
 from kglab.data import tiny
 from kglab.kg_build.build.assemble import assemble
 from kglab.kg_build.extract.local import rules
 from kglab.kg_build.resolve.local import exact
 from kglab.kg_eval import QualityEvaluator, differences, evaluate_kg, metrics, score
 from kglab.kg_eval.comparison import _pair_up
+from kglab.pipelines import Baseline
 from kglab.preprocess.local import sentences, whole
 
 FIXTURES = Path(__file__).parent / "fixtures" / "kg"
@@ -547,6 +549,33 @@ def test_overall_score_exists_only_in_the_named_legacy_mode(tmp_path):
     assert saved["overall_score"] == legacy["overall_score"]
     assert saved["overall_score_mode"] == "legacy_heuristic"
     assert "overall_score" not in evaluate_kg(kg, legacy_overall_score=False)
+
+
+def test_duplicate_names_ignore_rows_without_a_name():
+    entities = [{"name": "Acme"}, {"name": "ACME"}, {"type": "Chunk"}, {"type": "Chunk"}]
+    triples = [("a", "knows", "b", "")]
+    result = QualityEvaluator().duplication_level(entities, triples)
+    assert result["entity_duplication_rate"] == 0.5
+    unnamed = QualityEvaluator().duplication_level(entities[2:], triples)
+    assert unnamed["entity_duplication_rate"] == 0.0
+
+
+def test_runner_evaluates_the_default_baseline_graph(tmp_path):
+    source = tmp_path / "posts.jsonl"
+    source.write_text('{"id": "A", "text": "Alice works at Acme."}\n', encoding="utf-8")
+    result = BenchmarkRunner(
+        pipeline=Baseline, input_paths=[source], output_dir=tmp_path / "out"
+    ).run()
+    assert result.metrics["num_entities"] == 2
+    assert result.metrics["num_triples"] == 1
+    assert result.metrics["facts"]["status"] == "no_labels"
+    assert "overall_score" not in result.metrics
+
+    # Legacy callers still pass the raw graph, including unnamed chunk nodes.
+    kg = Baseline().build_kg(tiny().documents)
+    rates = QualityEvaluator().duplication_level(kg["entities"], kg["triples"])
+    assert rates["entity_duplication_rate"] == 0.0
+    assert (tmp_path / "out" / "metrics.json").is_file()
 
 
 @pytest.mark.parametrize("field", ["source", "url"])
