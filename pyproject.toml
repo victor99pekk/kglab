@@ -1,114 +1,73 @@
 [project]
 name = "kglab"
 version = "0.1.0"
-description = "A tool for generating knowledge bases to support LLM training and Graph RAG workflows"
+description = "Build, update and compare knowledge graphs with source evidence"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 authors = [
     { name = "Vietnam AI Challenge" }
 ]
 
 dependencies = [
-    "spacy>=3.7",
     "networkx>=3.2",
-    "datasketch>=1.6",
-    "click>=8.1",
     "pyyaml>=6.0",
-    "python-dotenv>=1.0",
-    "tqdm>=4.66",
-    "textstat>=0.7",
-    "pandas>=2.1",
 ]
 
 [project.optional-dependencies]
-# Embedding-based entity resolution (recommended)
-embeddings = [
-    "sentence-transformers>=2.2",
-]
-# Auditable, multilingual LLM corpus curation. faiss-cpu works everywhere;
-# cloud CUDA images may replace it with their matching FAISS GPU build.
+dedup = ["datasketch>=1.6"]
+# spaCy imports click in cli._util even with versions of Typer that bundle their own.
+spacy = ["spacy>=3.7", "click>=8.1"]
+embeddings = ["sentence-transformers>=2.2"]
 curation = [
-    "underthesea>=1.4",
-    "sentence-transformers>=2.2",
+    "kglab[dedup,embeddings,spacy]",
+    "numpy>=1.24",
+    "torch>=2.0",
     "transformers>=4.45",
     "ftfy>=6.2",
     "faiss-cpu>=1.8",
+    "underthesea>=1.4",
 ]
-dev = [
-    "mypy>=1.0",
-    "pytest>=8.0",
-    "ruff==0.14.10",
-]
-# Vietnamese NLP support (install when switching to vi)
-vi = [
-    "underthesea>=9.5,<10",
-]
-# Public dataset download and streaming
 data = [
     "datasets>=3.0",
     "huggingface-hub>=0.24",
     "requests>=2.31",
+    "tqdm>=4.66",
 ]
-# Web scraping for LLM dataset collection (robots.txt compliant, sitemap/crawl discovery)
-scraper = [
-    "requests>=2.31",
-    "beautifulsoup4>=4.12",
-    "lxml>=5.0",
-    "trafilatura>=1.12",
-]
-# Graph DB export support
-neo4j = [
-    "neo4j>=5.15",
-]
-# GNN models for node classification and link prediction (requires torch)
+# Wikipedia link enrichment can run independently of dataset streaming.
+scraper = ["requests>=2.31", "tqdm>=4.66"]
+neo4j = ["neo4j>=5.15"]
+llm = ["openai>=1.6"]
+mongo = ["pymongo>=4.6"]
+# Source-only topic classification tests in tests/test_topic_classification.py.
 gnn = [
     "torch>=2.0,<2.6",
     "torch-geometric>=2.5",
 ]
-# LLM-based extraction
-llm = [
-    "openai>=1.6",
-    "langchain>=0.1",
+# Existing extraction, benchmark and curation tests use blank English and MinHash.
+dev = [
+    "kglab[dedup,spacy]",
+    "mypy>=1.0",
+    "pytest>=8.0",
+    "ruff==0.14.10",
 ]
-# MongoDB document archive (permanent store for all document versions)
-mongo = [
-    "pymongo>=4.6",
-]
-# Evaluation — data_eval: SFT data quality (lightweight, works everywhere)
-eval-data = [
-    "deepeval>=2.0",
-    "sentence-transformers>=2.2",
-]
-# Documentation
-docs = [
-    "mkdocs>=1.5",
-    "mkdocs-material>=9.0",
-    "mkdocstrings[python]>=0.23",
-]
-# Evaluation — model_eval: fine-tuning ablation (Colab GPU only — NOT for Mac)
-eval-model = [
-    "transformers>=4.45",
-    "peft>=0.12",
-    "accelerate>=0.34",
-    "bitsandbytes>=0.44",
-    "torch>=2.4",
-]
-# All extras (self-reference = every extra of THIS project)
-all = [
-    "kglab[embeddings,curation,vi,data,scraper,neo4j,gnn,llm,mongo,dev,eval-data,eval-model]",
-]
+all = ["kglab[curation,data,scraper,neo4j,llm,mongo]"]
 
 [project.scripts]
 kg-gen = "kglab.cli:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["kglab*", "ml*"]
+include = ["kglab", "kglab.*"]
+exclude = ["kglab.models", "kglab.models.*", "kglab.pipelines.llm", "kglab.pipelines.llm.*"]
+namespaces = false
 
 [tool.setuptools.package-data]
 "kglab" = ["resources/default_ontology.yaml", "data/fixtures/*.json"]

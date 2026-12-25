@@ -1,24 +1,9 @@
-"""Model inference tools — thin wrappers that load trained checkpoints.
+"""Source-only model experiments, excluded from the distribution.
 
-This module contains ONLY inference code. Training code (architectures,
-datasets, training loops) lives in ``ml/`` — the parallel package.
-
-Usage:
-    from kglab.models import ModelRegistry
-
-    # Load a trained checkpoint
-    tool = ModelRegistry.load(
-        "entity_resolution",
-        "experiments/ML_models/001_er/models/best.pt",
-    )
-
-    # Use it in a pipeline
-    is_match = tool.resolve(entity_a, entity_b)
+The example inference tools have no checkpoint loaders yet. Only import a
+tool explicitly when developing it, so placeholders stay out of the registry.
 """
 
-# Import inference tools so they auto-register with ModelRegistry
-import kglab.models.entity_resolution  # noqa: F401 — side-effect: registers tool
-import kglab.models.node_classification  # noqa: F401 — side-effect: registers tool
 from kglab.models.registry import ModelRegistry
 
 __all__ = ["ModelRegistry"]
