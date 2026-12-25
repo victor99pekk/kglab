@@ -36,12 +36,14 @@ def test_installed_wheel(tmp_path):
             assert archive.read(fixture.relative_to(ROOT).as_posix()) == fixture.read_bytes()
 
     venv = tmp_path / "venv"
-    run("uv", "venv", "--python", sys.executable, venv)
+    # A fresh locked sync caches wheels but may never read the package index.
+    # Reuse the lock directly so an offline install needs no cached index entries.
+    env["UV_PROJECT_ENVIRONMENT"] = str(venv)
+    run("uv", "sync", "--locked", "--no-dev", "--no-install-project", "--python", sys.executable)
     scripts = venv / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / "python"
-    requirements = tmp_path / "core.txt"
-    run("uv", "export", "--locked", "--no-emit-project", "--output-file", requirements)
-    run("uv", "pip", "install", "--python", python, "--no-deps", "-r", requirements, wheel)
+    run("uv", "pip", "install", "--python", python, "--no-deps", wheel)
+    run("uv", "pip", "check", "--python", python)
     empty = tmp_path / "empty"
     empty.mkdir()
     help_text = run(scripts / "kg-gen", "--help", cwd=empty)
