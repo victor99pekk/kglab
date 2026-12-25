@@ -190,9 +190,9 @@ class QualityEvaluator(BaseEvaluator):
         if not entities or not triples:
             return {"duplication_level": 0.0}
 
-        # Entity name duplication
-        names = [e["name"].lower() for e in entities]
-        entity_dup_ratio = 1.0 - (len(set(names)) / len(names))
+        # Entity name duplication. Chunk rows can have no name and cannot be compared by one.
+        names = [e["name"].lower() for e in entities if e.get("name")]
+        entity_dup_ratio = 1.0 - (len(set(names)) / len(names)) if names else 0.0
 
         # Triple duplication (ignore source_text for dedup comparison)
         triple_keys = {(t[0], t[1], t[2]) for t in triples}
