@@ -9,23 +9,30 @@ a { color: #00e; }
 </style>
 
 <h1>KGLab</h1>
-<p>Research toolkit for building knowledge graphs for LLM training.</p>
+<p>A Python library for research on building knowledge graphs from text. Combine small functions into a recipe, build a graph with cited passages, and compare two recipes on the same documents.</p>
 
 <h2>Install</h2>
-<pre>git clone git@github.com:victor99pekk/kglab.git
-cd kglab && uv sync</pre>
+<p>Python 3.11 or 3.12, with <a href="https://docs.astral.sh/uv/">uv</a>:</p>
+<pre>git clone https://github.com/victor99pekk/kglab.git
+cd kglab
+uv sync --locked
+uv run python examples/01_quickstart.py</pre>
+<p>The example runs offline and needs no model or credentials.</p>
 
-<h2>Quick Start</h2>
-<pre>from kglab.pipelines import Baseline
+<h2>First graph</h2>
+<pre>from kglab import Pipeline, datasets
 
-Baseline(input_paths=["data/"], output_dir="output/").execute()</pre>
+graph = Pipeline.local().build(datasets.tiny().documents)
+print(len(graph.entities), "entities,", len(graph.facts), "facts")
+# 3 entities, 2 facts</pre>
+<p>The built-in extraction covers two English sentence shapes and serves as a reference. Use your own extractor for real text.</p>
 
-<h2>Pipeline</h2>
-<p>Documents → Preprocess → Extract → Resolve → Build → Export</p>
-
-<h2>Links</h2>
-<p>
-<a href="https://github.com/victor99pekk/kglab">GitHub</a> ·
-<a href="https://github.com/victor99pekk/kglab/blob/main/docs/tutorial.md">Tutorial</a> ·
-<a href="https://github.com/victor99pekk/kglab/blob/main/docs/api_reference.md">API Reference</a>
-</p>
+<h2>Documentation</h2>
+<ul>
+<li><a href="https://github.com/victor99pekk/kglab/blob/main/README.md">Overview</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/tutorial.md">Tutorial</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/main/examples/README.md">Examples</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/usage.md">Usage guide</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/input_data_format.md">Input data</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/api_reference.md">API reference</a></li>
+</ul>

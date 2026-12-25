@@ -1,112 +1,80 @@
-# Neo4j Setup
+# Neo4j
 
-KGLab streams knowledge graphs into a **disk-backed store** (Neo4j) so huge
-KGs never have to fit in Python RAM. This page covers installing and running
-Neo4j, setting credentials, and linking it with the `Baseline` pipeline.
+Neo4j is optional. KGLab stores complete graphs in JSON or SQLite, and those files remain the authoritative copy. Upload a graph to Neo4j if you want to browse or query it there.
+
+The automated tests use a fake driver. They have not been run against a live server, so try a test database first.
 
 ## 1. Install the driver
 
 ```bash
-uv pip install -e ".[neo4j]"   # or: pip install neo4j
+uv sync --locked --extra neo4j
 ```
 
-## 2. Run a Neo4j server (pick one)
+## 2. Start a server
 
-**A. Local — Homebrew**
-
-```bash
-brew install neo4j
-neo4j-admin dbms set-initial-password <your-password>   # first run only
-brew services start neo4j
-# URI: neo4j://localhost:7687   user: neo4j
-```
-
-**B. Local — Docker**
+Use one of these:
 
 ```bash
+# Docker. Choose your own password.
 docker run --name kglab-neo4j -p 7474:7474 -p 7687:7687 \
   -e NEO4J_AUTH=neo4j/<your-password> neo4j:5
 ```
 
-**C. Cloud — Neo4j AuraDB** (free tier)
-
-Create an instance at [console.neo4j.io](https://console.neo4j.io) and copy its
-`neo4j+s://<instance-id>.databases.neo4j.io` URI.
-
-## 3. Set credentials
-
-All three are required — the pipeline raises
-`RuntimeError("Neo4j credentials not set ...")` otherwise. Add them to `.env`:
-
-```env
-NEO4J_URI=neo4j://localhost:7687        # or neo4j+s://... for AuraDB
-NEO4J_USER=neo4j
-NEO4J_PASSWORD=your-password
+```bash
+# Homebrew
+brew install neo4j
+neo4j-admin dbms set-initial-password <your-password>
+brew services start neo4j
 ```
 
-`main.py` loads `.env` automatically. In a notebook, make sure the variables
-are set in the kernel's environment before building.
+You can also create a cloud instance at [console.neo4j.io](https://console.neo4j.io) and copy its `neo4j+s://` address.
 
-Optional: `NEO4J_TRUST_ALL_CERTIFICATES=false` works around TLS-intercepting
-networks (local-only workaround).
+## 3. Set the connection
 
-## 4. Link with the Baseline pipeline
+```bash
+export NEO4J_URI=neo4j://localhost:7687
+export NEO4J_USER=neo4j
+export NEO4J_PASSWORD=<your-password>
+```
 
-**A. Simplest — backend flag** (credentials inline, or from `NEO4J_*` env vars
-when omitted)
+You can pass `uri`, `user` and `password` in Python instead. Do not commit them.
 
+## 4. Upload a graph
+
+Save the graph, then upload the file:
+
+<!-- not run: needs a Neo4j server -->
 ```python
-from kglab.pipelines import Baseline
+from kglab import Pipeline, datasets
+from kglab.kg_export.graph_db import Neo4jUploader
 
-pipe = Baseline(
-    input_paths=["data/llm_demo/"],
-    output_dir="output/llm_demo/",
-    graph_store_backend="neo4j",          # stream into Neo4j — no RAM graph
-    graph_store_options={
-        "uri": "neo4j://localhost:7687",  # omit to fall back to NEO4J_* env vars
-        "user": "neo4j",
-        "password": "your-password",
-        "clear": True,                    # wipe the DB before each build
-    },
-)
-
-kg = pipe.execute()
-store = kg["graph_store"]                 # Neo4jGraphStore — live Cypher reads
-print(store.number_of_nodes(), store.number_of_edges())
-print(kg["neo4j_stats"])                  # {'nodes_written': ..., 'edges_written': ...}
+Pipeline.local().build(datasets.tiny().documents).save("graph.json")
+Neo4jUploader().upload("graph.json")
 ```
 
-**B. Pre-configured store** (credentials set once, backend auto-detected)
+The file is checked before a connection is opened. An upload merges nodes and relationships by their IDs, so repeating it does not duplicate them. It never deletes anything: a node that is missing from the new file stays in the database.
 
+Count the nodes in the Neo4j Browser at http://localhost:7474 with `MATCH (n) RETURN count(n)`. An empty database has 7 nodes after this upload.
+
+From a clone, this command uploads an existing file:
+
+```bash
+make neo4j-upload GRAPH_PATH=graph.json
+```
+
+## 5. Empty the database
+
+**This deletes every node and relationship in the database, including data that did not come from KGLab. It cannot be undone.** It is a separate function so that an upload cannot do it by accident:
+
+<!-- not run: deletes a database -->
 ```python
-from kglab.kg_export.graph_store import Neo4jGraphStore
-from kglab.pipelines import Baseline
+from kglab.kg_export.neo4j.upload import clear_database
 
-store = Neo4jGraphStore(uri="neo4j://localhost:7687", user="neo4j", password="...")
-pipe = Baseline(input_paths=["data/llm_demo/"], output_dir="output/llm_demo/", graph_store=store)
-kg = pipe.execute()
-assert kg["graph_store"] is store          # same store, reused
+clear_database()
 ```
 
-## What changes vs. the in-memory default
+`upload(..., clear=True)` is rejected with an error.
 
-- `kg["graph"]` is `None` — the graph lives in Neo4j, not in Python.
-- Reads are live Cypher via the `GraphStore` interface: `number_of_nodes()`,
-  `number_of_edges()`, `get_node()`, `successors()`, `predecessors()`,
-  `in_degree()`, `nodes()`, `edges()`, ...
-- No `knowledge_graph.json` is exported in this mode (the database *is* the
-  store). Use `kg["neo4j_stats"]` to confirm what was written.
+## Streaming from the older pipeline
 
-## Verify & manage
-
-- **Browser:** open http://localhost:7474 (Neo4j Browser), query
-  `MATCH (n) RETURN count(n)`.
-- **Push an existing JSON export:** `make neo4j-upload GRAPH=kg/002_llm`
-  (uploads `experiments/kg/002_llm/results/knowledge_graph.json`, clearing first).
-- **Wipe the DB:** pass `"clear": True` in `graph_store_options`, or run
-  `MATCH (n) DETACH DELETE n`.
-
-## Related
-
-- End-to-end example: `tutorial/kg_for_llm_training.ipynb`
-- Neo4j export/upload docs: `docs/usage.md` → "Neo4j Export"
+`Baseline` can write to Neo4j while it builds, with `graph_store_backend="neo4j"`. The result then has `kg["graph"] = None`, no JSON file is written, and `kg["graph_store"]` queries the server. **With this backend, `graph_store_options={"clear": True}` does empty the whole database first.** The notebook [kg_storage_agnostic.ipynb](../tutorial/kg_storage_agnostic.ipynb) shows this older interface.

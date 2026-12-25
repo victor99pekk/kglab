@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "notice": "Annotated by hand to show a complete file. Bob's job is left out on purpose. Not the output of an extraction system.",
+  "run": {"id": "tiny-by-hand", "system": "hand annotation"},
+  "corpus_digest": "1b1516454e4d2a2b84bfd9dc40032aac64f42f3415987a0c31be4cfc99d3ab6f",
+  "entities": ["Acme", "Alice"],
+  "relations": [["Alice", "is employed by", "Acme"]],
+  "mentions": [
+    {"entity": "Alice", "doc_id": "A", "start": 0, "end": 5, "type": "PERSON"},
+    {"entity": "Acme", "doc_id": "A", "start": 15, "end": 19, "type": "ORG"}
+  ],
+  "evidence": [
+    {"relation": ["Alice", "is employed by", "Acme"], "doc_id": "A", "start": 0, "end": 20}
+  ],
+  "predicates": {"is employed by": "works_at"}
+}
