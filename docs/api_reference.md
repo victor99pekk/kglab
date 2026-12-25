@@ -202,8 +202,6 @@ print(len(chunk.by_sentence(documents, target_tokens=450, overlap_tokens=60)), "
 
 `AccuracyEvaluator(llm_client=...)` asks a language model for a judgment. Its result depends on that model and is not a replacement for labels.
 
-**Known problem:** `metrics.evaluate`, and so `evaluate_kg` and `BenchmarkRunner`, fail with `KeyError: 'name'` on a graph from `Baseline()` with default settings. Use `kglab.kg_eval.score(kg["snapshot"])` for that graph.
-
 ### BenchmarkRunner
 
 `BenchmarkRunner(pipeline, input_paths, output_dir, ...)` runs one older pipeline on files and measures its shape. `BenchmarkRunner.from_config(ExperimentConfig.from_yaml(path))` reads the settings from YAML.
