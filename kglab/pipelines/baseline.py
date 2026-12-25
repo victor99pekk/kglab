@@ -55,6 +55,7 @@ from kglab.kg_export.graph_store import (
 )
 from kglab.kg_export.graph_store.networkx import _embedded_snapshot
 from kglab.kg_export.neo4j.builder import Neo4jGraphBuilder
+from kglab.kg_export.sqlite_store import SQLiteStore
 from kglab.pipelines._base import Pipeline
 from kglab.pipelines.local_pipeline import Pipeline as LocalPipeline
 
@@ -360,14 +361,18 @@ class Baseline(Pipeline):
         docs = kept
 
         if not docs:
-            print("[preprocess] No supported documents — pipeline stopping.")
-            return []
+            raise ValueError("No supported documents. Check the input paths and languages.")
 
         docs = clean.normalize(docs)
         docs = link.normalize_links(docs)
         docs = quality.filter(
             docs, min_chars=self.quality_min_chars, min_words=self.quality_min_words
         )
+        if not docs:
+            raise ValueError(
+                "The legacy quality filter removed every document. For short texts, "
+                "use the default local recipe or adjust the quality thresholds in Python."
+            )
         docs = dedup.remove_duplicates(
             docs, method=_DEFAULT_DEDUP_METHOD, threshold=self.doc_dedup_threshold
         )
@@ -384,6 +389,8 @@ class Baseline(Pipeline):
             model=self.chunk_semantic_model,
         )
         chunks = quality.filter(chunks)
+        if not chunks:
+            raise ValueError("The legacy quality filter left no chunks. Check the input texts.")
         chunks = dedup.remove_duplicates(
             chunks, method=_DEFAULT_DEDUP_METHOD, threshold=self.chunk_dedup_threshold
         )
@@ -445,13 +452,12 @@ class Baseline(Pipeline):
             if prior is None:
                 snapshot = built.snapshot
                 graph.graph["snapshot"] = to_record(snapshot)
-            if backend == "neo4j" or method == "sqlite":
+            if backend == "neo4j":
                 sources = {d.doc_id: d.source for d in chunks}
                 chunks = [
                     Document(c.text, sources[c.doc_id], c.id, metadata={"parent_doc_id": c.doc_id})
                     for c in built.snapshot.extraction.chunks
                 ]
-            if backend == "neo4j":
                 entities, triples = _projection(graph)
         else:
             result = chunks if isinstance(chunks, PreprocessResult) else PreprocessResult(chunks)
@@ -475,7 +481,13 @@ class Baseline(Pipeline):
             entities, triples = _projection(graph)
             if snapshot is not None:
                 output["snapshot"] = snapshot
-            if method == "sqlite":
+            if method == "sqlite" and snapshot is not None:
+                # Persist the same lossless records as Graph.save(SQLiteStore(...)).
+                # The traversal view is already available in memory.
+                SQLiteStore(self.output_dir / "knowledge_graph.db").save(snapshot)
+                if backend == "sqlite":
+                    store = NetworkXGraphStore(graph)
+            elif method == "sqlite":
                 self.output_dir.mkdir(parents=True, exist_ok=True)
                 writer = SQLiteGraphWriter(db_path=str(self.output_dir / "knowledge_graph.db"))
                 build_kg_into(
@@ -620,8 +632,8 @@ class Baseline(Pipeline):
 
         The storage backend is controlled by ``graph_store_backend``:
 
-        * ``None`` (default) — match the build method: in-memory
-          ``NetworkXGraphStore``, or ``SQLiteGraphStore`` for sqlite builds.
+        * ``None`` (default) — use the in-memory traversal view for local snapshots.
+          Legacy SQLite builds use ``SQLiteGraphStore``.
         * ``"networkx"`` — in-memory representation (the built graph).
         * ``"sqlite"`` — file-backed store (requires ``build.method="sqlite"``).
         * ``"json"`` / ``"graphml"`` — export to a file and read it back.
@@ -755,6 +767,8 @@ class Baseline(Pipeline):
                 ``"graph_store"``: ``None`` (auto, default), ``"networkx"``,
                 ``"sqlite"``, ``"neo4j"``, ``"json"``, or ``"graphml"``.
                 Overrides the constructor value for this run.
+                Local SQLite builds persist a complete snapshot in ``knowledge_graph.db``
+                and keep the traversal view in memory. Reopen with ``Graph.load(SQLiteStore(path))``.
             graph_store_options: Extra kwargs for the store backend (e.g.
                 ``uri`` / ``user`` / ``password`` / ``clear`` for Neo4j).
             graph_store: A pre-configured ``GraphStore`` to build into and

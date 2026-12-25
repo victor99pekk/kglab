@@ -28,7 +28,7 @@ from kglab._shared.records import (
     Fact,
     input_digest,
 )
-from kglab._shared.stage_config import ExtractionConfig, ResolutionConfig
+from kglab._shared.stage_config import BuildConfig, ExtractionConfig, ResolutionConfig
 from kglab._shared.types import Document
 from kglab.benchmark_pipeline import BenchmarkRunner, ExperimentConfig
 from kglab.benchmark_pipeline.paired import compare
@@ -38,6 +38,7 @@ from kglab.kg_build.build.assemble import assemble
 from kglab.kg_build.extract.local import rules
 from kglab.kg_build.resolve.local import exact
 from kglab.kg_eval import score
+from kglab.kg_export.sqlite_store import SQLiteStore
 from kglab.pipelines import PIPELINE_REGISTRY, LocalPipeline, Pipeline, Semantic, checkpoint
 from kglab.preprocess.local import sentences, whole
 
@@ -643,6 +644,41 @@ def test_snapshot_experiment_counts_facts_once_and_excludes_structure(tmp_path):
     artifact.write_text(json.dumps(stale), encoding="utf-8")
     with pytest.raises(ValueError, match="migration"):
         Graph.load(artifact)
+
+
+def test_legacy_filters_cannot_turn_a_short_experiment_into_an_empty_success(tmp_path):
+    source = tmp_path / "short.jsonl"
+    source.write_text('{"id": "A", "text": "Alice works at Acme."}\n', encoding="utf-8")
+    out = tmp_path / "results"
+    config = ExperimentConfig(
+        name="short", pipeline_variant="semantic", input_paths=[source], output_dir=out
+    )
+    with pytest.raises(ValueError, match="quality filter"):
+        BenchmarkRunner.from_config(config).run()
+    assert not (out / "run_manifest.yaml").exists()
+    assert not (out / "results_summary.json").exists()
+
+
+def test_local_sqlite_experiment_produces_the_same_reusable_snapshot_as_json(tmp_path):
+    source = tmp_path / "source.jsonl"
+    source.write_text(
+        '{"id": "A", "text": "Alice works at Acme."}\n'
+        '{"id": "D", "text": "Alice works at Acme."}\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "saved graph"
+    config = ExperimentConfig(
+        name="sqlite", input_paths=[source], output_dir=out, build=BuildConfig(method="sqlite")
+    )
+    runner = BenchmarkRunner.from_config(config)
+    result = runner.run()
+    db = out / "knowledge_graph.db"
+    restored = Graph.load(SQLiteStore(db))
+    assert result.artifacts["sqlite"] == str(db)
+    assert restored.snapshot == Graph.load(result.artifacts["json"]).snapshot
+    assert len(restored.facts) == 1
+    assert {e.source for e in restored.facts[0].evidence} == {"A", "D"}
+    assert runner.pipeline.graph_store.number_of_nodes() == len(restored.to_networkx())
 
 
 class FilePipeline(Pipeline):
