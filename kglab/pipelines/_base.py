@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kglab._shared import Document
-from kglab._shared.records import input_digest
+from kglab._shared.records import Snapshot, input_digest
 from kglab._shared.run_manifest import RunManifest
 from kglab._shared.stage_config import ExportConfig
 from kglab._shared.types import PreprocessResult
@@ -212,8 +212,12 @@ class Pipeline(ABC):
     def _write_run_manifest(self, kg_result: dict[str, Any]) -> None:
         """Build and write ``run_manifest.yaml`` to the output directory."""
         graph = kg_result.get("graph")
-        entities = kg_result.get("entities", [])
-        triples = kg_result.get("triples", [])
+        snapshot = kg_result.get("snapshot")
+        if isinstance(snapshot, Snapshot):
+            entities, triples = snapshot.entities, snapshot.facts
+        else:
+            entities = kg_result.get("entities", [])
+            triples = kg_result.get("triples", [])
 
         node_count = graph.number_of_nodes() if graph is not None else 0
         edge_count = graph.number_of_edges() if graph is not None else 0

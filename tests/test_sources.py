@@ -160,6 +160,24 @@ def test_tiny_matches_the_shared_oracle():
     }
 
 
+def test_experiment_source_uses_only_the_initial_batch(offline):
+    offline()
+    batch = datasets.from_paths(TINY)
+    assert batch.documents == datasets.tiny().documents
+    assert batch.labels is None
+    assert batch.more_documents == ()
+
+
+@pytest.mark.parametrize("key", ["documents", "more_documents"])
+def test_experiment_source_rejects_malformed_batches(tmp_path, key):
+    path = tmp_path / "input.json"
+    batches = load(TINY)
+    batches[key] = {"id": "bad", "text": "Missing list."}
+    path.write_text(json.dumps(batches), encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        datasets.from_paths(path)
+
+
 def test_tiny_calls_are_independent_and_labels_stay_outside_the_documents():
     first = datasets.tiny()
     first.documents[0].metadata["changed"] = True

@@ -373,12 +373,12 @@ class BenchmarkRunner:
         for name, state in sorted(_file_states(output_dir).items()):
             path = output_dir / name
             if (
-                path.suffix in (".json", ".graphml")
+                (path.suffix in (".json", ".graphml") or name == "knowledge_graph.db")
                 and name != "metrics.json"
                 and before.get(name) != state
             ):
                 key = path.suffix.lstrip(".") if path.stem == "knowledge_graph" else name
-                artifacts[key] = str(path)
+                artifacts["sqlite" if name == "knowledge_graph.db" else key] = str(path)
 
         # None means that the pipeline applied its own default for the stage.
         config_snapshot: dict[str, Any] = {

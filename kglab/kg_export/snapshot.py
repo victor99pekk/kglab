@@ -53,13 +53,19 @@ def save_json(snapshot: Snapshot, path: str | Path, *, overwrite: bool = False) 
 
 
 def load_json(path: str | Path) -> Snapshot:
-    """Decode and validate a snapshot. Historical graph exports lack extraction records."""
+    """Load a snapshot directly or from a matching file-based experiment export."""
     with Path(path).open(encoding="utf-8") as handle:
         data = json.load(handle)
     if isinstance(data, dict) and "schema_version" not in data and "graph" in data:
+        # The node-link reader also uses to_networkx from this module.
+        from kglab.kg_export.graph_store.json import _read_graph
+
+        _, snapshot = _read_graph(data)
+        if snapshot is not None:
+            return snapshot
         raise ValueError(
-            "Legacy graph JSON requires migration. Its graph and entity/triple lists may "
-            "disagree and cannot reconstruct a snapshot. Rebuild from source documents "
+            "Legacy graph JSON requires migration. It has no snapshot with original "
+            "extraction records. Rebuild from source documents "
             "or use JSONGraphStore for legacy read access."
         )
     return cast(Snapshot, from_record(Snapshot, data))
