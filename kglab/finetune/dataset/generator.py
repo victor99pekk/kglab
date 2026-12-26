@@ -316,8 +316,8 @@ class QADatasetGenerator:
                 end = self._node_label(graph, path_nodes[-1])
 
                 # Build the relation sequence without revealing intermediate nodes.
-                steps = []
-                relations = []
+                steps: list[str] = []
+                relations: list[str] = []
                 source_chunk_ids: set[str] = set()
                 for _i, (s, o) in enumerate(zip(path_nodes[:-1], path_nodes[1:], strict=False)):
                     edge_data = graph.edges.get((s, o), {})
@@ -670,7 +670,9 @@ class QADatasetGenerator:
         """Get a readable label for a graph node."""
         if node_id in graph.nodes():
             data = graph.nodes[node_id]
-            return data.get("name", node_id)
+            name = data.get("name")
+            if isinstance(name, str) and name:
+                return name
         return node_id
 
     @staticmethod
@@ -679,7 +681,7 @@ class QADatasetGenerator:
         if node_id in graph.nodes():
             data = graph.nodes[node_id]
             desc = data.get("description", "")
-            if desc:
+            if isinstance(desc, str) and desc:
                 return desc[:200]
         return node_id
 

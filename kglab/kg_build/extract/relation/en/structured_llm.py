@@ -163,10 +163,10 @@ class StructuredLLMRelationExtractor(RelationExtractorMethod):
             logger.warning("Failed to parse LLM relation output")
             return None
 
+        if isinstance(payload, dict):
+            payload = payload.get("relations")
         if isinstance(payload, list):
             return payload
-        if isinstance(payload, dict) and isinstance(payload.get("relations"), list):
-            return payload["relations"]
         logger.warning("LLM relation output must be a JSON list")
         return None
 

@@ -32,7 +32,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from kglab._shared.records import Dataset
-from kglab.data._api import Data
+from kglab.data._api import Data, DatasetEntry
 from kglab.data._snapshot import manifest_path
 from kglab.data._wikipedia import (
     DEFAULT_MAX_SCAN,
@@ -50,7 +50,7 @@ from kglab.data.local import from_paths, read_documents, tiny
 #: * ``description`` — human-readable summary
 #: * ``download`` — ``"module.path:function_name"`` for downloading
 #: * ``enrich`` — ``"module.path:function_name"`` for enrichment (or ``None``)
-DATASET_REGISTRY = {
+DATASET_REGISTRY: dict[str, DatasetEntry] = {
     "wikipedia": {
         "description": "Wikipedia articles from HuggingFace wikimedia/wikipedia — sampler picks how to sample",
         "download": "kglab.data._wikipedia:download_wikipedia",

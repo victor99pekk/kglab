@@ -59,7 +59,6 @@ jobs:
           PY
           uv run --no-sync python tools/check_wheel.py "$wheel_dir"/*.whl
       - name: Type check
-        continue-on-error: true
         run: uv run --no-sync mypy --python-version "$UV_PYTHON" kglab ml --ignore-missing-imports
 
   neo4j:

@@ -38,19 +38,21 @@ class Neo4jGraphStore(GraphStore):
     def _session(self) -> Any:
         return self._driver.session()
 
-    def _single(self, query: str, **params: Any) -> Any:
-        """Run a query returning a single value (or ``None``)."""
+    def _count(self, query: str, **params: Any) -> int:
+        """Read the single integer returned by a Cypher count query."""
         with self._session() as session:
             record = session.run(query, **params).single()
-            return record[0] if record else None
+            if record is None:
+                raise ValueError("Neo4j count query returned no record")
+            return int(record[0])
 
     # ── GraphStore ──────────────────────────────────────────────
 
     def number_of_nodes(self) -> int:
-        return self._single("MATCH (n) RETURN count(n)")
+        return self._count("MATCH (n) RETURN count(n)")
 
     def number_of_edges(self) -> int:
-        return self._single("MATCH ()-[r]->() RETURN count(r)")
+        return self._count("MATCH ()-[r]->() RETURN count(r)")
 
     def nodes(self, data: bool = False) -> Iterable[Any]:
         with self._session() as session:
@@ -75,7 +77,7 @@ class Neo4jGraphStore(GraphStore):
                 yield (source, target, edge) if data else (source, target)
 
     def has_node(self, node: str) -> bool:
-        return bool(self._single("MATCH (n {id: $id}) RETURN count(n)", id=node))
+        return bool(self._count("MATCH (n {id: $id}) RETURN count(n)", id=node))
 
     def get_node(self, node: str) -> dict[str, Any] | None:
         with self._session() as session:
@@ -87,7 +89,7 @@ class Neo4jGraphStore(GraphStore):
         return dict(record["props"])
 
     def has_edge(self, u: str, v: str) -> bool:
-        return bool(self._single("MATCH (a {id: $u})-[r]->(b {id: $v}) RETURN count(r)", u=u, v=v))
+        return bool(self._count("MATCH (a {id: $u})-[r]->(b {id: $v}) RETURN count(r)", u=u, v=v))
 
     def get_edge(self, u: str, v: str) -> dict[str, Any] | None:
         with self._session() as session:
@@ -116,10 +118,10 @@ class Neo4jGraphStore(GraphStore):
                 yield str(record["id"])
 
     def in_degree(self, node: str) -> int:
-        return self._single("MATCH ()-[r]->(n {id: $id}) RETURN count(r)", id=node)
+        return self._count("MATCH ()-[r]->(n {id: $id}) RETURN count(r)", id=node)
 
     def out_degree(self, node: str) -> int:
-        return self._single("MATCH (n {id: $id})-[r]->() RETURN count(r)", id=node)
+        return self._count("MATCH (n {id: $id})-[r]->() RETURN count(r)", id=node)
 
     def search(self, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
         with self._session() as session:

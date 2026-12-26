@@ -13,6 +13,24 @@ from pathlib import Path
 from typing import Any
 
 
+def load_graph_entities(path: Path) -> list[dict[str, Any]]:
+    """Read domain entities from a flat graph or the legacy node-link representation."""
+    with path.open(encoding="utf-8") as file:
+        data = json.load(file)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a graph object")
+    if "entities" in data:
+        rows = data["entities"]
+    else:
+        graph = data.get("graph", {})
+        if not isinstance(graph, dict):
+            raise ValueError(f"{path}: expected a node-link graph")
+        rows = graph.get("nodes", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"{path}: expected a list of entity objects")
+    return [row for row in rows if row.get("type") not in ("Chunk", "Document")]
+
+
 class EarlyStopping:
     """Stop training when a monitored metric stops improving.
 
@@ -68,7 +86,7 @@ class MetricTracker:
 
     def log(self, epoch: int, **values: float) -> None:
         """Record metrics for a single epoch."""
-        entry = {"epoch": epoch}
+        entry: dict[str, float] = {"epoch": epoch}
         for name in self.metrics:
             entry[name] = values.get(name, float("nan"))
         self.records.append(entry)

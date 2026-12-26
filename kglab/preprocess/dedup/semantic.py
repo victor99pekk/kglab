@@ -4,8 +4,9 @@ Exports: SemanticDeduplicator
 """
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
+from kglab.preprocess._embeddings import Encoder, load_encoder
 from kglab.preprocess.dedup.minhash import DuplicateAssignment, DuplicateMatch
 
 
@@ -22,7 +23,7 @@ class SemanticDeduplicator:
         threshold: float = 0.92,
         model_name: str = "paraphrase-multilingual-MiniLM-L12-v2",
         max_records: int = 5_000,
-        encoder: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
+        encoder: Encoder | None = None,
     ) -> None:
         if not 0 <= threshold <= 1:
             raise ValueError("Semantic deduplication threshold must be between 0 and 1.")
@@ -78,23 +79,14 @@ class SemanticDeduplicator:
         return GlobalDeduplicator._assignments(records, groups, matches)
 
     def _encode(self, texts: list[str]) -> Sequence[Sequence[float]]:
-        if self.encoder is not None:
-            embeddings = self.encoder(texts)
-            if len(embeddings) != len(texts):
-                raise ValueError(
-                    "Semantic encoder returned a different number of embeddings than texts."
-                )
-            return embeddings
-
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as error:
-            raise RuntimeError(
-                "Semantic deduplication requires sentence-transformers. "
-                "Install it with: uv sync --extra embeddings"
-            ) from error
-        model = SentenceTransformer(self.model_name)
-        return model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+        if self.encoder is None:
+            self.encoder = load_encoder(self.model_name)
+        embeddings = self.encoder(texts)
+        if len(embeddings) != len(texts):
+            raise ValueError(
+                "Semantic encoder returned a different number of embeddings than texts."
+            )
+        return embeddings
 
     @staticmethod
     def _cosine_similarity(first: Sequence[float], second: Sequence[float]) -> float:

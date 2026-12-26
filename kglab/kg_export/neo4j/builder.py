@@ -290,7 +290,7 @@ class Neo4jGraphBuilder(GraphWriter):
             """,
             doc_id=document_id,
         )
-        count = result.single()["removed"]
+        count = int(result.single()["removed"])
         if count:
             logger.info("Removed %d chunk(s) for document %s from Neo4j", count, document_id)
         return count
