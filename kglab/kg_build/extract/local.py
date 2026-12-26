@@ -22,17 +22,16 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import NamedTuple, TypeAlias
 
 from kglab._shared.records import (
     Candidate,
     Chunk,
-    Extraction,
     Mention,
     make_chunk,
     make_mention,
-    validate,
+    validate_extraction_rows,
 )
 from kglab._shared.text import PARAGRAPH_END, is_abbreviation, matches_language
 from kglab._shared.types import Document
@@ -182,13 +181,21 @@ def rules(document: Document, chunk: Chunk) -> Extracted:
 
 
 def _records(values: Iterable, kind: type, callback: str) -> tuple:
-    if not isinstance(values, Iterable):
+    if isinstance(values, str | bytes | Mapping) or not isinstance(values, Iterable):
         raise TypeError(f"{callback} must return an iterable of {kind.__name__}, got {values!r}")
     records = tuple(values)
     for value in records:
         if not isinstance(value, kind):
             raise TypeError(f"{callback} must return {kind.__name__} records, got {value!r}")
     return tuple(dict.fromkeys(records))  # One occurrence reported twice is one record.
+
+
+def _check_mentions(mentions: tuple[Mention, ...], chunk: Chunk) -> None:
+    for mention in mentions:
+        if mention.doc_id != chunk.doc_id or not (
+            chunk.start <= mention.start < mention.end <= chunk.end
+        ):
+            raise ValueError(f"Invalid mention {mention.id!r} outside chunk {chunk.id!r}")
 
 
 def compose(
@@ -212,13 +219,9 @@ def compose(
 
     def extract(document: Document, chunk: Chunk) -> Extracted:
         mentions = _records(entities(document, chunk), Mention, "entities")
-        for mention in mentions:
-            if mention.doc_id != chunk.doc_id or not (
-                chunk.start <= mention.start < mention.end <= chunk.end
-            ):
-                raise ValueError(f"Invalid mention {mention.id!r} outside chunk {chunk.id!r}")
+        _check_mentions(mentions, chunk)
         candidates = _records(relations(document, chunk, mentions), Candidate, "relations")
-        validate(Extraction((document,), (chunk,), mentions, candidates, None))
+        validate_extraction_rows((document,), (chunk,), mentions, candidates)
         return mentions, candidates
 
     return extract

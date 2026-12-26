@@ -55,8 +55,8 @@ class SemanticDeduplicator:
         embeddings = self._encode([str(record["content"]) for record in records])
         matches: list[DuplicateMatch] = []
         for index, embedding in enumerate(embeddings):
-            for candidate_index, candidate_embedding in enumerate(embeddings[:index]):
-                similarity = self._cosine_similarity(embedding, candidate_embedding)
+            for candidate_index in range(index):
+                similarity = self._cosine_similarity(embedding, embeddings[candidate_index])
                 if similarity >= self.threshold:
                     union(index, candidate_index)
                     matches.append(

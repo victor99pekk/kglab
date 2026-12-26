@@ -28,6 +28,9 @@ def load_graph_entities(path: Path) -> list[dict[str, Any]]:
         rows = graph.get("nodes", [])
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError(f"{path}: expected a list of entity objects")
+    # In a snapshot, roles come from the separate record collections.
+    if "extraction" in data and "entities" in data:
+        return rows
     return [row for row in rows if row.get("type") not in ("Chunk", "Document")]
 
 

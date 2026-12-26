@@ -283,3 +283,18 @@ def test_source_and_extractor_agree_on_english_paragraphs(tmp_path, separator):
         (claim,) = [claim for chunk in chunker(doc) for claim in rules(doc, chunk)[1]]
         assert claim.predicate == "works_at"
         assert text[claim.start : claim.end] == statement
+
+
+def test_persisted_snapshot_cannot_split_a_single_external_identity(tmp_path):
+    from kglab import Graph
+
+    ext = _records("namesakes")
+    graph = Graph(assemble(ext, exact(ext.mentions)))
+    path = tmp_path / "split.json"
+    graph.save(path)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    people = [m for m in stored["extraction"]["mentions"] if m["external_id"]]
+    people[1]["external_id"] = people[0]["external_id"]
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    with pytest.raises(ValueError, match="external ID"):
+        Graph.load(path)

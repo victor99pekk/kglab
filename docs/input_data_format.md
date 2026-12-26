@@ -56,7 +56,9 @@ Files must be UTF-8.
 | `language` or `lang` | No | A language tag. The default is `en`. |
 | Any other field | No | Kept in `Document.metadata`, including `title`. |
 
-KGLab does not clean or shorten the text, because every citation is an offset in the original.
+Use unique field names in every JSON object and unique column names in CSV. KGLab rejects duplicates because one value would overwrite another. Supply text for the source and language fields or omit them to use the defaults.
+
+KGLab preserves the original text so that citation offsets keep pointing to the same passage.
 
 ## Document IDs
 

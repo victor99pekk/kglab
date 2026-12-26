@@ -288,3 +288,19 @@ def test_sqlite_append(tmp_path):
     expanded.save(SQLiteStore(path), overwrite=True)
     assert to_record(Graph.load(SQLiteStore(path)).snapshot) == to_record(expanded.snapshot)
     assert to_record(loaded.snapshot) == to_record(reviewed.snapshot)
+
+
+def test_manual_document_entity_is_distinct_from_a_source_node(tmp_path):
+    graph = _resolve(_extraction(A))
+    manual = Entity("review:handbook", "Handbook", "Document")
+    reviewed = graph.add_facts(
+        [Fact(graph.facts[0].subject, "authored", manual.id, (Evidence("review"),))],
+        entities=[manual],
+    )
+    for store in (tmp_path / "review.json", SQLiteStore(tmp_path / "review.db")):
+        reviewed.save(store)
+        updated = _append(Graph.load(store), B)
+        assert manual in updated.entities
+        assert updated.to_networkx().has_edge(graph.facts[0].subject, manual.id)
+        assert not updated.to_networkx().has_edge(manual.id, A.doc_id)
+    assert graph.snapshot == _resolve(_extraction(A)).snapshot

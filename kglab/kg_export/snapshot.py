@@ -17,7 +17,7 @@ from typing import Any, cast
 
 import networkx as nx
 
-from kglab._shared.records import Mention, Snapshot, from_record, to_record, validate
+from kglab._shared.records import Mention, Snapshot, from_record, to_record, unique_fields, validate
 
 __all__ = ["save_json", "load_json", "to_networkx", "export_graphml"]
 
@@ -55,7 +55,7 @@ def save_json(snapshot: Snapshot, path: str | Path, *, overwrite: bool = False) 
 def load_json(path: str | Path) -> Snapshot:
     """Load a snapshot directly or from a matching file-based experiment export."""
     with Path(path).open(encoding="utf-8") as handle:
-        data = json.load(handle)
+        data = json.load(handle, object_pairs_hook=unique_fields)
     if isinstance(data, dict) and "schema_version" not in data and "graph" in data:
         # The node-link reader also uses to_networkx from this module.
         from kglab.kg_export.graph_store.json import _read_graph

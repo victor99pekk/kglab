@@ -79,3 +79,53 @@ def test_training_loaders_share_snapshot_and_legacy_entity_semantics(tmp_path):
     path.write_text('{"entities": ["broken"]}')
     with pytest.raises(ValueError, match="entity objects"):
         load_graph_entities(path)
+
+
+def test_stored_review_and_repeated_unicode_passages_survive_append(tmp_path):
+    import networkx as nx
+
+    from kglab import (
+        Evidence,
+        Fact,
+        Graph,
+        SQLiteStore,
+        load_extraction,
+        save_extraction,
+    )
+    from kglab.kg_eval import differences, score
+
+    source = tmp_path / "posts.jsonl"
+    text = "Zoë founded Acme. Zoë works at Acme."
+    records = [
+        {"id": key, "text": text, "language": "en-GB", "source": "feed", "tags": ["α"]}
+        for key in ("A", "a")
+    ]
+    source.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    first, second = datasets.from_paths(source).documents
+    recipe = Pipeline.local()
+    path = save_extraction(recipe.extract([first]), tmp_path / "extraction.json")
+    base = recipe.from_extraction(load_extraction(path))
+    founded = next(f for f in base.facts if f.predicate == "founded")
+    review = Fact(founded.subject, founded.predicate, founded.object, (Evidence("review"),))
+    graph = base.add_facts([review])
+    store = SQLiteStore(tmp_path / "stored.db")
+    graph.save(store)
+    updated = recipe.add(Graph.load(store), documents=[second, first])
+    updated.save(tmp_path / "saved.json")
+    restored = Graph.load(tmp_path / "saved.json")
+    assert restored.snapshot == recipe.build([second, first]).add_facts([review]).snapshot
+    assert Graph.load(store).snapshot == graph.snapshot
+    assert score(restored.snapshot)["facts"]["status"] == "no_labels"
+    changes = differences(graph.snapshot, restored.snapshot)
+    assert [r["kind"] for r in changes] == ["evidence_changed"] * 2
+    assert {row["source"] for r in changes for row in r["gained"]} == {"a"}
+    view = nx.read_graphml(restored.export(tmp_path / "stored.graphml"))
+    edge = view.edges[founded.subject, founded.object]
+    assert set(json.loads(edge["predicates"])) == {"founded", "works_at"}
+    citations = json.loads(edge["relations"])
+    assert len(citations) == 5
+    for citation in citations:
+        if citation["source"] == "review":
+            assert citation["start"] is None
+        else:
+            assert citation["evidence_sentence"] == text[citation["start"] : citation["end"]]

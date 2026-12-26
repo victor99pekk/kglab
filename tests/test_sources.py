@@ -613,3 +613,38 @@ def test_legacy_loader_prefers_ids_reports_rows_and_warns_on_changed_text(tmp_pa
     path.write_text('{"text": "ok"}\nbroken\n')
     with pytest.raises(ValueError, match=r"b\.jsonl:2: invalid JSON"):
         DataLoader().load([path])
+
+
+@pytest.mark.parametrize(("field", "value"), [("source", False), ("language", 0), ("lang", [])])
+def test_bad_provenance_fields_cannot_silently_take_defaults(tmp_path, field, value):
+    path = write_rows(tmp_path / "input.jsonl", {"text": "Test.", field: value})
+    with pytest.raises(ValueError, match=rf"input\.jsonl:1: .*{field}"):
+        datasets.from_paths(path)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "data"),
+    [
+        ("jsonl", '{"id":"A","id":"B","text":"Alice founded Acme."}'),
+        ("csv", "id,text,text\nA,original,overwritten\n"),
+    ],
+)
+def test_ambiguous_source_fields_are_rejected(tmp_path, suffix, data):
+    path = tmp_path / f"rows.{suffix}"
+    path.write_text(data, encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"rows\.{suffix}:1: .*uplicate"):
+        datasets.from_paths(path)
+
+
+def test_link_matching_keeps_non_wikipedia_path_parameters():
+    assert hyperlinks("https://example.org/a;version=1", "https://example.org/a;version=2") == 0
+
+
+def test_equivalent_titles_do_not_pick_the_last_document():
+    url = "https://en.wikipedia.org/wiki/New_York"
+    a = Document("First", doc_id="A", metadata={"url": url})
+    b = Document("Other", doc_id="B", metadata={"url": url.replace("_", "%20")})
+    source = Document("See", doc_id="C", metadata={"outgoing_urls": [url]})
+    for docs in ([source, a, b], [source, b, a]):
+        with pytest.raises(ValueError, match="Ambiguous"):
+            HyperlinkExtractor().extract(docs)

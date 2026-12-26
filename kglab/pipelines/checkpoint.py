@@ -35,10 +35,10 @@ another request, unless every stage is one of these:
 * A ``functools.partial`` of either, with JSON or ``Ontology`` keyword options. Those
   options are part of the key. For any other option, set ``cache_key`` on the partial.
 
-Credentials do not belong in a ``cache_key``. As a safeguard, top-level options named
+Credentials do not belong in a ``cache_key``. As a safeguard, options named
 like one (``api_key``, ``token``, ``password``, ``client_secret`` and similar) are left
-out, so do not use those names for a setting that changes the output. Keys are digests
-and no stage option is ever written to a file.
+out at every nesting level outside ontologies. Avoid those names for settings that
+change the output. Only a digest of the stage options is written to a checkpoint.
 
 **Known limitations.**
 
@@ -75,11 +75,12 @@ from kglab._shared.records import (
     input_digest,
     make_chunk,
     to_record,
+    unique_fields,
     validate,
 )
 from kglab._shared.types import Document
 from kglab.data.local import read_documents
-from kglab.kg_build.extract.local import RULES_VERSION, _records, rules
+from kglab.kg_build.extract.local import RULES_VERSION, _check_mentions, _records, rules
 from kglab.kg_export.snapshot import _write_json
 from kglab.preprocess.local import sentences, whole
 
@@ -111,24 +112,23 @@ def _name(stage: Any) -> str:
     return f"{named.__module__}.{named.__qualname__}"
 
 
-def _plain(value: Any) -> Any:
+def _plain(value: Any, *, ontology: bool = False) -> Any:
     if type(value) is Ontology:
-        value = asdict(value)
+        # A domain type can be named PASSWORD or TOKEN. All ontology fields matter.
+        value, ontology = asdict(value), True
     if isinstance(value, Mapping):
-        return {key: _plain(item) for key, item in value.items()}
+        return {
+            key: _plain(item, ontology=ontology or key == "ontology")
+            for key, item in value.items()
+            if ontology or not _CREDENTIAL.fullmatch(str(key).casefold().replace("-", "_"))
+        }
     if isinstance(value, list | tuple):
-        return [_plain(item) for item in value]
+        return [_plain(item, ontology=ontology) for item in value]
     return value
 
 
 def _settings(value: Any) -> Any:
-    """Return JSON data without top-level credentials, or raise ValueError."""
-    if isinstance(value, Mapping):
-        value = {
-            key: item
-            for key, item in value.items()
-            if not _CREDENTIAL.fullmatch(str(key).casefold().replace("-", "_"))
-        }
+    """Preserve semantic options and drop credentials before computing a key."""
     value = _plain(value)
     _metadata(value)
     return value
@@ -278,14 +278,14 @@ def _extract_chunk(
         )
     mentions = _records(result[0], Mention, "extractor")
     candidates = _records(result[1], Candidate, "extractor")
-    for mention in mentions:
-        if mention.doc_id != chunk.doc_id or not (
-            chunk.start <= mention.start < mention.end <= chunk.end
-        ):
-            raise ValueError(f"Mention {mention.id!r} lies outside chunk {chunk.id!r}")
+    _check_mentions(mentions, chunk)
+    ids = {m.id for m in mentions}
     for candidate in candidates:
         if candidate.chunk_id != chunk.id:
             raise ValueError(f"Candidate cites {candidate.chunk_id!r} instead of {chunk.id!r}")
+        for key in (candidate.subject, candidate.object):
+            if key not in ids:
+                raise ValueError(f"Unknown candidate endpoint {key!r} in chunk {chunk.id!r}")
     return mentions, candidates
 
 
@@ -377,7 +377,7 @@ def load_extraction(path: str | Path) -> Extraction:
     """
     data = Path(path).read_bytes()
     try:
-        record = json.loads(data)
+        record = json.loads(data, object_pairs_hook=unique_fields)
         if not isinstance(record, dict):
             raise ValueError("expected a JSON object")
         digest = record.pop("record_digest", None)
