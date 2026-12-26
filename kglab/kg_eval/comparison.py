@@ -476,11 +476,20 @@ class _Alignment:
     def passages(self, view: _View, fact: Fact) -> dict[_Passage, Evidence]:
         """Index evidence by cited passage, ignoring which chunk it was read from."""
         found: dict[_Passage, Evidence] = {}
+        # Chunk IDs do not define passage order. Count repeated identical text once
+        # per distinct span, even when overlapping chunks cite the same occurrence.
+        changed: dict[tuple[str, int, int], Evidence] = {}
         for e in fact.evidence:
-            key: _Passage = (e.source, e.start, e.end)
-            if e.chunk_id is not None and e.source in self.changed:
-                key = (e.source, view.documents[e.source].content[e.start : e.end])
-            found.setdefault(key, e)
+            if e.start is not None and e.end is not None and e.source in self.changed:
+                changed.setdefault((e.source, e.start, e.end), e)
+            else:
+                found.setdefault((e.source, e.start, e.end), e)
+        occurrences: Counter[tuple[str, str]] = Counter()
+        for (source, start, end), citation in sorted(changed.items()):
+            text = view.documents[source].content[start:end]
+            key = (source, text)
+            found[source, text, occurrences[key]] = citation
+            occurrences[key] += 1
         return found
 
 

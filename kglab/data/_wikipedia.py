@@ -795,8 +795,8 @@ def _download_degree_targeted(
             break
 
         # Pick top candidates
-        top = sorted(candidate_scores, key=candidate_scores.get, reverse=True)[:batch_size]
-        new_records = []
+        top = sorted(candidate_scores, key=candidate_scores.__getitem__, reverse=True)[:batch_size]
+        new_records: list[dict[str, Any]] = []
         for title in top:
             if len(records) + len(new_records) >= max_articles:
                 break

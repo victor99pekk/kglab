@@ -9,7 +9,7 @@ from typing import Any, cast
 
 import networkx as nx
 
-from kglab._shared.records import Snapshot, from_record
+from kglab._shared.records import Snapshot, from_record, unique_fields
 from kglab.kg_export.graph_store.networkx import NetworkXGraphStore, _embedded_snapshot
 from kglab.kg_export.snapshot import to_networkx
 
@@ -232,7 +232,7 @@ class JSONGraphStore(NetworkXGraphStore):
 
     def _load(self) -> nx.DiGraph:
         with self._path.open(encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = json.load(fh, object_pairs_hook=unique_fields)
         graph, self._snapshot = _read_graph(data)
         self._raw = data if "schema_version" not in data else {}
         return graph

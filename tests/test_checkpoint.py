@@ -548,3 +548,71 @@ def test_transform_cannot_discard_the_input_url(tiny, new_metadata):
     with pytest.raises(ValueError, match="changed the source URL"):
         extract([doc], transforms=(rewrite,), chunker=sentences, extractor=rules)
     assert doc.metadata["url"] == "https://example.test/original"
+
+
+def test_joint_extractor_cannot_borrow_endpoints_from_an_overlapping_chunk():
+    doc = Document("Alice works at Acme. Bob works at Beta.", doc_id="d")
+
+    def chunks(d):
+        return make_chunk(d, 0, 20), make_chunk(d, 0, len(d.content))
+
+    def incomplete(d, c):
+        found, claims = rules(d, c)
+        return (found if c.end == 20 else found[2:]), claims
+
+    with pytest.raises(ValueError, match="Unknown candidate endpoint"):
+        extract([doc], chunker=chunks, extractor=incomplete)
+
+
+@pytest.mark.parametrize("bad", ["", b"", {}])
+def test_empty_non_record_containers_are_not_abstentions(tiny, bad):
+    with pytest.raises(TypeError, match="Mention"):
+        extract(tiny, chunker=whole, extractor=lambda *_: (bad, ()))
+
+
+def test_composed_validation_reuses_the_document_revision(monkeypatch):
+    import hashlib
+
+    original = hashlib.sha256
+
+    def full_text_hashes(count):
+        raw = "Alice works at Acme. " * count
+        content = raw.encode()
+        calls = 0
+
+        def counted(data=b"", **kwargs):
+            nonlocal calls
+            if data == content:
+                calls += 1
+            return original(data, **kwargs)
+
+        monkeypatch.setattr(hashlib, "sha256", counted)
+        adapter = compose(lambda d, c: rules(d, c)[0], lambda d, c, m: rules(d, c)[1])
+        result = extract([Document(raw, doc_id="s")], chunker=sentences, extractor=adapter)
+        assert len(result.candidates) == count
+        return calls
+
+    assert full_text_hashes(32) == full_text_hashes(4)
+
+
+def test_nested_credentials_do_not_invalidate_semantic_options():
+    def model(secret, seed):
+        return _declared({"models": [{"seed": seed, "client": {"api_key": secret}}]})
+
+    assert _key(model("first", 1)) == _key(model("second", 1))
+    assert _key(model("first", 1)) != _key(model("first", 2))
+
+
+def test_plain_ontology_field_names_affect_preparation():
+    def stage(rev):
+        return _declared({"ontology": {"attributes": {"TOKEN": ["name", rev]}}})
+
+    assert _key(stage("v1")) != _key(stage("v2"))
+
+
+def test_duplicate_checkpoint_keys_cannot_override_a_verified_record(tmp_path, tiny):
+    artifact = extract(tiny, chunker=sentences, extractor=rules)
+    path = save_extraction(artifact, tmp_path / "checkpoint.json")
+    path.write_text('{"fingerprint":"other",' + path.read_text()[1:])
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        load_extraction(path)

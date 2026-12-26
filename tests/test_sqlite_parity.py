@@ -241,3 +241,23 @@ def test_refuse_unknown_files_even_on_overwrite(tmp_path, kind):
     with pytest.raises(ValueError, match="SQLite"):
         store.save(_snapshot("A"), overwrite=True)
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("kind", ["json", "sqlite"])
+def test_snapshots_reject_duplicate_nested_keys_without_rewriting(tmp_path, kind):
+    from kglab import Graph
+
+    graph = Graph(_snapshot("a"))
+    path = tmp_path / f"snapshot.{kind}"
+    target = path if kind == "json" else SQLiteStore(path)
+    graph.save(target)
+    if kind == "json":
+        text = path.read_text(encoding="utf-8").replace('"tags":', '"tags": null, "tags":')
+        path.write_text(text, encoding="utf-8")
+    else:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""UPDATE documents SET metadata = '{"tags":null,' || substr(metadata,2)""")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Duplicate JSON field|Invalid SQLite snapshot JSON"):
+        Graph.load(target)
+    assert path.read_bytes() == before

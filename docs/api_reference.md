@@ -33,12 +33,12 @@ Each step is a synchronous callable:
 |---|---|---|
 | transform | `(document) -> Document` | Keep the ID, text, source and URL |
 | chunker | `(document) -> iterable of Chunk` | Each chunk is a slice of the original text |
-| extractor | `(document, chunk) -> (mentions, candidates)` | Stay inside the chunk |
+| extractor | `(document, chunk) -> (mentions, candidates)` | Return both endpoint mentions alongside each candidate, even when chunks overlap |
 | resolver | `(mentions) -> {mention ID: entity ID}` | Give every mention exactly one entity |
 
 Built-in steps are `sentences` and `whole` in `kglab.preprocess.local`, `rules` in `kglab.kg_build.extract.local` and `exact` in `kglab.kg_build.resolve.local`.
 
-`add` fails if the saved graph was prepared differently or if a custom step has no `cache_key`. Declare the key as JSON data with everything that can change the output. KGLab trusts it: if a setting is missing, a wrong extraction can be reused without an error. Do not put credentials in it.
+`add` fails if the saved graph was prepared differently or if a custom step has no `cache_key`. Declare the key as JSON data with everything that can change the output. KGLab trusts it: if a setting is missing, a wrong extraction can be reused without an error. Keep credentials out of the key. KGLab ignores common credential fields in nested settings. Ontology fields always count because a field named `TOKEN` can have a domain meaning.
 
 `compose(entities, relations)` joins two functions into one extractor. `entities(document, chunk)` returns mentions, and `relations(document, chunk, mentions)` returns candidates. See [example 04](../examples/04_custom_extractor.py).
 
@@ -71,7 +71,7 @@ Built-in steps are `sentences` and `whole` in `kglab.preprocess.local`, `rules` 
 | `Labels` | `facts, clusters`. Triples of reference keys, and the key for each mention ID. |
 | `Dataset` | `documents, labels=None, more_documents=(), metadata={}` |
 
-Offsets are Python character positions in the original document. The end is not included. `make_mention(document, start, end, type, external_id=None)` creates a mention with the correct ID and name. Two mentions with different external IDs cannot be merged.
+Offsets are Python character positions in the original document. The end is not included. `make_mention(document, start, end, type, external_id=None)` creates a mention with the correct ID and name. Two mentions with different external IDs cannot be merged. All mentions with the same explicit external ID must resolve to one entity. KGLab checks both rules when building and reopening a graph.
 
 `save_extraction(extraction, path, *, overwrite=False)` and `load_extraction(path)` store an extraction as JSON. The file has the full text and metadata of all documents. Its digests detect damage, but they are not signatures.
 

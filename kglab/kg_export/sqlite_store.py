@@ -10,7 +10,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 
-from kglab._shared.records import SCHEMA_VERSION, Snapshot, from_record, input_digest, validate
+from kglab._shared.records import (
+    SCHEMA_VERSION,
+    Snapshot,
+    from_record,
+    input_digest,
+    unique_fields,
+    validate,
+)
 from kglab.kg_export.snapshot import _atomic_output
 
 __all__ = ["SQLiteStore"]
@@ -130,7 +137,7 @@ def _read(db: sqlite3.Connection) -> dict:
             data = dict(row)
             if nested:
                 try:
-                    data[nested] = json.loads(data[nested])
+                    data[nested] = json.loads(data[nested], object_pairs_hook=unique_fields)
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"Invalid SQLite snapshot JSON in {nested}") from exc
             result.append(data)

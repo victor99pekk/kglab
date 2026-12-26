@@ -11,13 +11,20 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from kglab.data._snapshot import SnapshotError, iter_rows, require_jsonl_path
 
 logger = logging.getLogger(__name__)
+
+
+class DatasetEntry(TypedDict):
+    description: str
+    download: str
+    enrich: str | None
 
 
 class Data:
@@ -111,7 +118,8 @@ class Data:
         """
 
         entry = _resolve(name)
-        if enrich and not entry.get("enrich"):
+        enrich_path = entry["enrich"]
+        if enrich and not enrich_path:
             raise ValueError(f"Dataset '{name}' does not support enrichment.")
         target = require_jsonl_path(path if path is not None else Path("data") / f"{name}.jsonl")
         enrich_kwargs: dict[str, Any] = {}
@@ -135,8 +143,8 @@ class Data:
             result["downloaded"] = count
             result["cached"] = False
 
-        if enrich:
-            enrich_fn = _import_fn(entry["enrich"])
+        if enrich and enrich_path:
+            enrich_fn = _import_fn(enrich_path)
             result["enriched"] = enrich_fn(input_path=target, force=force, **enrich_kwargs)
 
         return result
@@ -170,13 +178,14 @@ class Data:
         """
 
         entry = _resolve(name)
-        if not entry.get("enrich"):
+        enrich_path = entry["enrich"]
+        if not enrich_path:
             raise ValueError(f"Dataset '{name}' does not support enrichment.")
-        enrich_fn = _import_fn(entry["enrich"])
+        enrich_fn = _import_fn(enrich_path)
         return enrich_fn(input_path=input_path, output_path=output_path, force=force, **kwargs)
 
 
-def _resolve(name: str) -> dict[str, Any]:
+def _resolve(name: str) -> DatasetEntry:
     """Look up a dataset in the registry."""
     from kglab.data import DATASET_REGISTRY
 
@@ -187,11 +196,14 @@ def _resolve(name: str) -> dict[str, Any]:
         raise ValueError(f"Unknown dataset '{name}'. Available: {available}") from None
 
 
-def _import_fn(import_path: str) -> Any:
+def _import_fn(import_path: str) -> Callable[..., int]:
     """Lazy-import a function from a ``"module.path:function_name"`` string."""
     module_name, function_name = import_path.split(":", maxsplit=1)
     module = import_module(module_name)
-    return getattr(module, function_name)
+    fn: Callable[..., int] = getattr(module, function_name)
+    if not callable(fn):
+        raise TypeError(f"Dataset entry {import_path} must be callable")
+    return fn
 
 
 def _file_has_records(path: Path) -> bool:

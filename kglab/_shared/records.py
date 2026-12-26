@@ -312,6 +312,41 @@ def validate_document(doc: Document) -> None:
     _metadata(doc.metadata)
 
 
+def validate_extraction_rows(
+    documents: tuple[Document, ...],
+    source_chunks: tuple[Chunk, ...],
+    occurrences: tuple[Mention, ...],
+    candidates: tuple[Candidate, ...],
+) -> tuple[dict[str, Document], dict[str, Chunk], dict[str, Mention]]:
+    """Check a full extraction or a single callback result without copying its documents."""
+    docs = _index(documents, "doc_id", "document")
+    chunks = _index(source_chunks, "id", "chunk")
+    mentions = _index(occurrences, "id", "mention")
+    if docs.keys() & chunks.keys():
+        raise ValueError("Document and chunk IDs collide")
+    for doc in documents:
+        validate_document(doc)
+    for chunk in source_chunks:
+        parent = docs.get(chunk.doc_id)
+        if parent is None or chunk != make_chunk(parent, chunk.start, chunk.end):
+            raise ValueError(f"Invalid chunk ID, document or text for {chunk.id!r}")
+    for m in occurrences:
+        parent = docs.get(m.doc_id)
+        if parent is None or m != make_mention(parent, m.start, m.end, m.type, m.external_id):
+            raise ValueError(f"Invalid mention ID, document or name for {m.id!r}")
+    _unique(candidates, "candidate")
+    for c in candidates:
+        _triple(c.subject, c.predicate, c.object)
+        chunk = _location(chunks, c.chunk_id, c.start, c.end)
+        for key in (c.subject, c.object):
+            endpoint = mentions.get(key)
+            if endpoint is None or endpoint.doc_id != chunk.doc_id:
+                raise ValueError(f"Unknown candidate endpoint {key!r} in {chunk.doc_id!r}")
+            _span(endpoint.start, endpoint.end, chunk.start, chunk.end)
+
+    return docs, chunks, mentions
+
+
 def validate(snapshot: Snapshot | Extraction) -> None:
     """Validate identities, source locations and references before export or reuse."""
     if isinstance(snapshot, Snapshot):
@@ -324,31 +359,9 @@ def validate(snapshot: Snapshot | Extraction) -> None:
 
     if ext.fingerprint is not None:
         _required(ext.fingerprint, "preparation fingerprint")
-    docs = _index(ext.documents, "doc_id", "document")
-    chunks = _index(ext.chunks, "id", "chunk")
-    mentions = _index(ext.mentions, "id", "mention")
-    if docs.keys() & chunks.keys():
-        raise ValueError("Document and chunk IDs collide")
-    for doc in ext.documents:
-        validate_document(doc)
-    for chunk in ext.chunks:
-        parent = docs.get(chunk.doc_id)
-        if parent is None or chunk != make_chunk(parent, chunk.start, chunk.end):
-            raise ValueError(f"Invalid chunk ID, document or text for {chunk.id!r}")
-    for m in ext.mentions:
-        parent = docs.get(m.doc_id)
-        if parent is None or m != make_mention(parent, m.start, m.end, m.type, m.external_id):
-            raise ValueError(f"Invalid mention ID, document or name for {m.id!r}")
-    _unique(ext.candidates, "candidate")
-    for c in ext.candidates:
-        _triple(c.subject, c.predicate, c.object)
-        chunk = _location(chunks, c.chunk_id, c.start, c.end)
-        for key in (c.subject, c.object):
-            endpoint = mentions.get(key)
-            if endpoint is None or endpoint.doc_id != chunk.doc_id:
-                raise ValueError(f"Unknown candidate endpoint {key!r} in {chunk.doc_id!r}")
-            _span(endpoint.start, endpoint.end, chunk.start, chunk.end)
-
+    docs, chunks, mentions = validate_extraction_rows(
+        ext.documents, ext.chunks, ext.mentions, ext.candidates
+    )
     if isinstance(snapshot, Extraction):
         return
     entities = _index(snapshot.entities, "id", "entity")
@@ -357,13 +370,17 @@ def validate(snapshot: Snapshot | Extraction) -> None:
     if snapshot.membership.keys() != mentions.keys():
         raise ValueError("Membership must cover exactly the mention IDs")
     external_ids: dict[str, str] = {}
+    external_targets: dict[str, str] = {}
     for key, target in snapshot.membership.items():
         _required(target, "membership target")
         if target not in entities:
             raise ValueError(f"Unknown membership target {target!r}")
         external = mentions[key].external_id
-        if external is not None and external_ids.setdefault(target, external) != external:
-            raise ValueError(f"Conflicting external IDs for entity {target!r}")
+        if external is not None:
+            if external_ids.setdefault(target, external) != external:
+                raise ValueError(f"Conflicting external IDs for entity {target!r}")
+            if external_targets.setdefault(external, target) != target:
+                raise ValueError(f"Multiple entities assigned to external ID {external!r}")
     for entity in snapshot.entities:
         _required(entity.name, "entity name")
         _required(entity.type, "entity type")
@@ -401,6 +418,16 @@ def to_record(value: Snapshot | Extraction) -> dict[str, Any]:
     # Convert tuples to JSON arrays and return independent, plain containers.
     record: dict[str, Any] = json.loads(json.dumps(data, ensure_ascii=False, allow_nan=False))
     return record
+
+
+def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object hook to reject duplicate fields before one value overwrites another."""
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"Duplicate JSON field {key!r}")
+        fields[key] = value
+    return fields
 
 
 def _arrays(data: dict, *names: str) -> None:

@@ -34,11 +34,10 @@ def assemble(extraction: Extraction, membership: Mapping[str, str]) -> Snapshot:
     and a separate citation for each supporting chunk. Self-merges are unsupported.
     """
     # Collapse only identical sightings. Conflicting records still reach validation.
-    extraction = replace(
-        extraction,
-        mentions=tuple(dict.fromkeys(extraction.mentions)),
-        candidates=tuple(dict.fromkeys(extraction.candidates)),
-    )
+    mentions = tuple(dict.fromkeys(extraction.mentions))
+    claims = tuple(dict.fromkeys(extraction.candidates))
+    if len(mentions) != len(extraction.mentions) or len(claims) != len(extraction.candidates):
+        extraction = replace(extraction, mentions=mentions, candidates=claims)
     validate(extraction)
     if not isinstance(membership, Mapping):
         raise TypeError("Resolver must return a mapping from mention IDs to entity IDs")
@@ -47,14 +46,10 @@ def assemble(extraction: Extraction, membership: Mapping[str, str]) -> Snapshot:
         raise ValueError("Membership must cover exactly the mention IDs")
 
     groups: dict[str, list[Mention]] = defaultdict(list)
-    external_targets: dict[str, str] = {}
     for mention in extraction.mentions:
         target = assignments[mention.id]
         if not isinstance(target, str) or not target.strip():
             raise ValueError(f"Expected one nonempty entity ID for {mention.id!r}")
-        external = mention.external_id
-        if external is not None and external_targets.setdefault(external, target) != target:
-            raise ValueError(f"Multiple entities assigned to external ID {external!r}")
         groups[target].append(mention)
     entities = tuple(_entity(target, members) for target, members in groups.items())
 

@@ -4,10 +4,10 @@ Exports: SemanticChunker
 """
 
 import math
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from kglab._shared import Document, Language
+from kglab.preprocess._embeddings import Encoder, load_encoder
 from kglab.preprocess.chunk.en.sentence import SentenceChunker
 from kglab.preprocess.chunk.fixed import count_tokens
 
@@ -22,7 +22,7 @@ class SemanticChunker(SentenceChunker):
         language: Language = Language.ENGLISH,
         similarity_threshold: float = 0.55,
         model_name: str = "paraphrase-multilingual-MiniLM-L12-v2",
-        encoder: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
+        encoder: Encoder | None = None,
     ) -> None:
         if not 0 <= similarity_threshold <= 1:
             raise ValueError("similarity_threshold must be between zero and one")
@@ -30,7 +30,6 @@ class SemanticChunker(SentenceChunker):
         self.similarity_threshold = similarity_threshold
         self.model_name = model_name
         self.encoder = encoder
-        self._embedder: Any | None = None
 
     def _chunk_one(self, doc: Document) -> list[Document]:
         units = self._expanded_units(doc.content)
@@ -45,22 +44,9 @@ class SemanticChunker(SentenceChunker):
         return [self._make_chunk(doc, text, index) for index, text in enumerate(packed)]
 
     def _encode(self, texts: list[str]) -> Sequence[Sequence[float]]:
-        if self.encoder is not None:
-            return self.encoder(texts)
-        if self._embedder is None:
-            try:
-                from sentence_transformers import SentenceTransformer
-            except ImportError as error:
-                raise RuntimeError(
-                    "Semantic chunking requires sentence-transformers. "
-                    "Install it with: uv sync --extra embeddings"
-                ) from error
-            self._embedder = SentenceTransformer(self.model_name)
-        return self._embedder.encode(
-            texts,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
+        if self.encoder is None:
+            self.encoder = load_encoder(self.model_name)
+        return self.encoder(texts)
 
     def _pack_semantic_units(
         self,

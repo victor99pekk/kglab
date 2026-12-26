@@ -37,6 +37,7 @@ from kglab._shared.records import (
     make_mention,
     revision,
     source_key,
+    unique_fields,
     validate_document,
 )
 from kglab._shared.text import matches_language
@@ -157,7 +158,12 @@ def _csv_rows(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
     number = 0
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
-            for number, row in enumerate(csv.DictReader(handle, strict=True), start=1):
+            reader = csv.DictReader(handle, strict=True)
+            fields = reader.fieldnames or []
+            if len(fields) != len(set(fields)):
+                number = 1
+                raise ValueError("Duplicate CSV column")
+            for number, row in enumerate(reader, start=1):
                 if None in row or None in row.values():
                     raise ValueError("the number of cells does not match the header")
                 yield number, row
@@ -169,7 +175,7 @@ def _csv_rows(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
 
 def _parse(data: bytes, where: str) -> Any:
     try:
-        return json.loads(data.decode("utf-8-sig"))
+        return json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_fields)
     except ValueError as exc:
         raise ValueError(f"{where}: invalid JSON: {exc}") from exc
 
@@ -238,6 +244,9 @@ def _document(row: dict[str, Any], where: str, fallback: str | None) -> Document
     for name, value in (("id", doc_id), ("url", url)):
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{where}: {name!r} must be a string, got {type(value).__name__}")
+    for field in ("source", "language", "lang"):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            raise ValueError(f"{where}: Invalid document field {field!r}, expected a string")
     url = url if url and url.strip() else None
     doc_id = doc_id if doc_id and doc_id.strip() else url or fallback
     if doc_id is None:

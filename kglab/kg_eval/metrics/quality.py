@@ -438,7 +438,7 @@ class QualityEvaluator(BaseEvaluator):
         triples: list[tuple[str, str, str, str]],
     ) -> float:
         # Compute each metric individually (not via evaluate_graph to avoid recursion)
-        comp = self.completeness(entities).get("completeness", 0.0)
+        comp = float(self.completeness(entities).get("completeness", 0.0))
         cons = self.consistency(graph, triples).get("consistency", 0.0)
         dup = self.duplication_level(entities, triples).get("duplication_level", 0.0)
         missing = self.missing_information(entities).get("missing_information", 0.0)

@@ -31,4 +31,7 @@ def bundled_data_dir() -> Path:
 
         gold = bundled_data_dir() / "ner_gold.jsonl"
     """
-    return Path(resources.files("kglab.benchmark_pipeline") / _BUNDLED_GOLD_DIR)
+    directory = resources.files("kglab.benchmark_pipeline") / _BUNDLED_GOLD_DIR
+    if not isinstance(directory, Path):
+        raise RuntimeError("Bundled benchmarks require a filesystem installation of KGLab")
+    return directory

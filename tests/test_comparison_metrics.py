@@ -588,3 +588,14 @@ def test_provenance_change_is_visible_without_revealing_urls(field):
     assert record["changed"] == [field]
     assert record["before"]["source"] == record["after"]["source"] == "A"
     assert url not in json.dumps(record)
+
+
+def test_repeated_citations_in_changed_text_are_counted_by_occurrence():
+    sentence = "Alice works at Acme."
+    once = _build((Document(sentence, doc_id="a"),))
+    twice = _build((Document(f"{sentence} {sentence}", doc_id="a"),))
+    for before, after, key in ((once, twice, "gained"), (twice, once, "lost")):
+        changes = differences(before, after)
+        assert _kinds(changes) == ["document_changed", "evidence_changed"]
+        assert changes[1]["ambiguous"]
+        assert changes[1][key] == [{"source": "a", "start": 21, "end": 41, "text": sentence}]

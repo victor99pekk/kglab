@@ -129,14 +129,15 @@ class MongoDocumentStore:
 
     def document_exists(self, canonical_id: str) -> bool:
         """Return ``True`` if a document with this canonical id was ever ingested."""
-        return self.documents.count_documents({"canonical_id": canonical_id}, limit=1) > 0
+        return bool(self.documents.count_documents({"canonical_id": canonical_id}, limit=1))
 
     def get_latest_version(self, canonical_id: str) -> dict[str, Any] | None:
         """Return the most recent version of a document, or ``None``."""
-        return self.documents.find_one(
+        result = self.documents.find_one(
             {"canonical_id": canonical_id},
             sort=[("version", DESCENDING)],
         )
+        return dict(result) if result is not None else None
 
     def store_document(
         self,
