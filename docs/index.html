@@ -4,7 +4,7 @@
 <title>KGLab</title>
 <style>
 body { max-width: 640px; margin: 2rem auto; font: 16px/1.6 sans-serif; color: #222; }
-pre { background: #f5f5f5; padding: 0.8rem; }
+pre { background: #f5f5f5; padding: 0.8rem; overflow-x: auto; }
 a { color: #00e; }
 </style>
 
@@ -12,11 +12,12 @@ a { color: #00e; }
 <p>A Python library for research on building knowledge graphs from text. Combine small functions into a recipe, build a graph with cited passages, and compare two recipes on the same documents.</p>
 
 <h2>Install</h2>
+<p>Use the integration branch below. The package named <code>kglab</code> on PyPI is unrelated.</p>
 <p>Python 3.11 or 3.12, with <a href="https://docs.astral.sh/uv/">uv</a>:</p>
-<pre>git clone https://github.com/victor99pekk/kglab.git
+<pre>git clone --branch integration/kglab https://github.com/victor99pekk/kglab.git
 cd kglab
-uv sync --locked
-uv run python examples/01_quickstart.py</pre>
+uv sync --locked --python 3.12
+uv run --no-sync python examples/01_quickstart.py</pre>
 <p>The example runs offline and needs no model or credentials.</p>
 
 <h2>First graph</h2>
@@ -29,10 +30,10 @@ print(len(graph.entities), "entities,", len(graph.facts), "facts")
 
 <h2>Documentation</h2>
 <ul>
-<li><a href="https://github.com/victor99pekk/kglab/blob/main/README.md">Overview</a></li>
-<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/tutorial.md">Tutorial</a></li>
-<li><a href="https://github.com/victor99pekk/kglab/blob/main/examples/README.md">Examples</a></li>
-<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/usage.md">Usage guide</a></li>
-<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/input_data_format.md">Input data</a></li>
-<li><a href="https://github.com/victor99pekk/kglab/blob/main/docs/api_reference.md">API reference</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/integration/kglab/README.md">Overview</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/integration/kglab/docs/tutorial.md">Tutorial</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/integration/kglab/examples/README.md">Examples</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/integration/kglab/docs/usage.md">Usage guide</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/integration/kglab/docs/input_data_format.md">Input data</a></li>
+<li><a href="https://github.com/victor99pekk/kglab/blob/integration/kglab/docs/api_reference.md">API reference</a></li>
 </ul>

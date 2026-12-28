@@ -4,17 +4,11 @@ This guide lists common tasks. For a first walkthrough, start with the [tutorial
 
 ## Install
 
-KGLab supports Python 3.11 and 3.12. Follow the [README](../README.md#install), then run commands with `uv run`, or activate `.venv`. The core install needs no model, GPU or server. The [list of extras](../README.md#optional-extras) shows what optional features need.
+KGLab supports Python 3.11 and 3.12. Follow the [README](../README.md#install), then run commands with `uv run --no-sync`, or activate `.venv`. The core install needs no model, GPU or server. The [list of extras](../README.md#optional-extras) shows what optional features need.
 
 ## Command line
 
-```bash
-kg-gen build --input a.jsonl --output a.json
-kg-gen add --graph a.json --input b.jsonl --output ab.json
-kg-gen export --graph ab.json --output ab.graphml
-kg-gen benchmark --dataset tiny --output report.json
-kg-gen --experiment CONFIG
-```
+Start with the [runnable commands and sample files](../README.md#command-line). For your own data, replace the `--input` paths and choose new output files. `build` and `add` print totals for the saved graph. Zero facts means the local patterns found no supported statement. Try [a custom extractor](../examples/04_custom_extractor.py) to handle other sentences.
 
 | Command | Result |
 |---|---|
@@ -24,7 +18,7 @@ kg-gen --experiment CONFIG
 | `benchmark` | Compares exact resolution with a variant that never merges mentions, on the packaged example |
 | `--experiment` | Runs an experiment from a YAML file |
 
-The first four commands use the same recipe as `Pipeline.local()`. To use your own steps, write a short Python program. `kg-gen --help` lists all options.
+`build` and `add` use `Pipeline.local()`. `benchmark` compares it with a variant that changes only the resolver. To use your own steps, write a short Python program. `kg-gen --help` lists all options.
 
 ## Python tasks
 
@@ -51,7 +45,7 @@ KGLab stops at the graph. Prompts, answer generation and model training belong t
 | `graph.export("graph.graphml")` | No | Viewing in other graph tools. |
 | [Neo4j](neo4j_setup.md) | No | Browsing and queries on a server. |
 
-`Graph.load` reads both complete forms and checks them. A write either succeeds completely or leaves the old file as it was. An existing target is an error unless you pass `overwrite=True`.
+Use `Graph.load("graph.json")` or `Graph.load(SQLiteStore("graph.db"))`. A plain path selects JSON. KGLab rejects conflicting output extensions so a JSON write cannot replace a `.db` file. A write either succeeds completely or leaves the old file as it was. An existing target is an error unless you pass `overwrite=True`.
 
 Loading, extending and saving hold the whole graph in memory, for SQLite too.
 

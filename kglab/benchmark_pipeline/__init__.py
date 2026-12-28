@@ -41,8 +41,8 @@ Single pipeline (with YAML config for reproducibility)::
     result = runner.run()
 """
 
-# ``compare`` is a callable module. See its documentation.
-from kglab.benchmark_pipeline import compare
+from typing import TYPE_CHECKING
+
 from kglab.benchmark_pipeline._bundled import bundled_data_dir
 from kglab.benchmark_pipeline.benchmark import Benchmark
 from kglab.benchmark_pipeline.compare import compare_matrix, compare_variants
@@ -51,6 +51,12 @@ from kglab.benchmark_pipeline.paired import ComparisonReport
 from kglab.benchmark_pipeline.render import format_stage, format_stages
 from kglab.benchmark_pipeline.report import BenchmarkResult, StageResult, write_report
 from kglab.benchmark_pipeline.runner import BenchmarkRunner
+
+# The legacy compare submodule forwards calls to the typed paired comparison.
+if TYPE_CHECKING:
+    from kglab.benchmark_pipeline.paired import compare
+else:
+    from kglab.benchmark_pipeline import compare
 
 __all__ = [
     "Benchmark",

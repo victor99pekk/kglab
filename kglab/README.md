@@ -4,7 +4,12 @@
 documents -> chunks -> mentions and candidate facts -> entities and facts -> graph
 ```
 
-A recipe connects one function for each arrow. Its result is one immutable snapshot, and every view, file and report is derived from it.
+Start with `from kglab import Pipeline`. The class in `kglab.pipelines.Pipeline` is the base class for older file-based pipelines.
+
+- `Pipeline.extract` applies document transforms, chunks the text and extracts mentions and candidates. `from_extraction` resolves the mentions and assembles a graph. `build` runs both steps.
+- `add` combines the saved extraction with the new batch, resolves the union and preserves reviewed facts. The original graph stays unchanged.
+- `Graph` owns the snapshot. JSON and SQLite keep the full record. NetworkX and GraphML are derived views.
+- `benchmark.compare` passes only the validated documents to each recipe. Labels stay with the scorer. Recipes with the same known preparation key can share an extraction.
 
 | Module | Contents |
 |---|---|

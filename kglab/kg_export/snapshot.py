@@ -22,6 +22,18 @@ from kglab._shared.records import Mention, Snapshot, from_record, to_record, uni
 __all__ = ["save_json", "load_json", "to_networkx", "export_graphml"]
 
 
+def _check_format(path: Path, expected: str) -> None:
+    """Reject misleading known extensions. The caller still selects the writer."""
+    suffix = path.suffix.lower()
+    if suffix in {".db", ".sqlite", ".sqlite3"}:
+        if expected != ".db":
+            raise ValueError(
+                f"{path}: use {expected} for this output. For SQLite use SQLiteStore(path)."
+            )
+    elif suffix in {".json", ".jsonl", ".graphml", ".csv"} and suffix != expected:
+        raise ValueError(f"{path}: use {expected} for this output.")
+
+
 @contextmanager
 def _atomic_output(path: Path, overwrite: bool) -> Iterator[Path]:
     """Publish only a closed, complete file, even if another writer races us."""
@@ -34,12 +46,18 @@ def _atomic_output(path: Path, overwrite: bool) -> Iterator[Path]:
             os.replace(temp, path)
         else:
             # Checking exists() before replace() would leave a race.
-            os.link(temp, path)
+            try:
+                os.link(temp, path)
+            except FileExistsError as exc:
+                raise FileExistsError(
+                    f"{path} already exists. Choose a new path or pass overwrite=True."
+                ) from exc
     finally:
         temp.unlink(missing_ok=True)
 
 
 def _write_json(data: dict, path: Path, *, overwrite: bool) -> Path:
+    _check_format(path, ".json")
     with _atomic_output(path, overwrite) as temp, temp.open("w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, allow_nan=False, indent=2)
     return path
@@ -54,8 +72,20 @@ def save_json(snapshot: Snapshot, path: str | Path, *, overwrite: bool = False) 
 
 def load_json(path: str | Path) -> Snapshot:
     """Load a snapshot directly or from a matching file-based experiment export."""
-    with Path(path).open(encoding="utf-8") as handle:
-        data = json.load(handle, object_pairs_hook=unique_fields)
+    path = Path(path)
+    try:
+        with path.open("rb") as handle:
+            if handle.peek(16).startswith(b"SQLite format 3\x00"):
+                raise ValueError(
+                    f"{path}: SQLite database. Use Graph.load(SQLiteStore(path)) in Python."
+                )
+            data = json.load(handle, object_pairs_hook=unique_fields)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if path.suffix.lower() == ".graphml":
+            raise ValueError(
+                f"{path}: GraphML is a view. Load the original JSON snapshot."
+            ) from exc
+        raise ValueError(f"{path}: expected a KGLab JSON snapshot. {exc}") from exc
     if isinstance(data, dict) and "schema_version" not in data and "graph" in data:
         # The node-link reader also uses to_networkx from this module.
         from kglab.kg_export.graph_store.json import _read_graph
@@ -68,6 +98,8 @@ def load_json(path: str | Path) -> Snapshot:
             "extraction records. Rebuild from source documents "
             "or use JSONGraphStore for legacy read access."
         )
+    if not isinstance(data, dict) or "schema_version" not in data:
+        raise ValueError(f"{path}: expected a KGLab JSON snapshot. Build one from documents first.")
     return cast(Snapshot, from_record(Snapshot, data))
 
 
@@ -166,6 +198,7 @@ def _encode_properties(data: dict[str, Any], *, graph: bool = False) -> None:
 
 
 def _write_graphml(graph: nx.DiGraph, path: Path, *, overwrite: bool) -> Path:
+    _check_format(path, ".graphml")
     view = graph.copy()
     _encode_properties(view.graph, graph=True)
     for _, attributes in view.nodes(data=True):

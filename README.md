@@ -9,16 +9,16 @@ It is for researchers who want to change one step, such as extraction or entity 
 
 ## Install
 
-KGLab supports Python 3.11 and 3.12. Install it from a clone with [uv](https://docs.astral.sh/uv/):
+Use the `integration/kglab` branch for this version. **The `kglab` package on PyPI is unrelated.** Install [uv](https://docs.astral.sh/uv/) and Git, then run these commands in a terminal. KGLab supports Python 3.11 and 3.12.
 
 ```bash
-git clone https://github.com/victor99pekk/kglab.git
+git clone --branch integration/kglab https://github.com/victor99pekk/kglab.git
 cd kglab
-uv sync --locked
+uv sync --locked --python 3.12
 uv run --no-sync python examples/01_quickstart.py
 ```
 
-The example runs offline and needs no model or credentials. It writes files to a temporary directory and prints the following results.
+The example runs offline without a model or credentials. It prints the results below and the path to a fresh temporary directory containing the files.
 
 ```text
 A+B: 2 documents, 2 chunks, 4 occurrences, 3 entities, 2 facts, 7 nodes
@@ -31,9 +31,9 @@ Reopened from SQLite without a difference: True
 Files: base.json, expanded.db, graph.graphml
 ```
 
-> Do not run `pip install kglab`. The PyPI package with that name is an unrelated project.
-
 ## Build a graph
+
+Start Python with `uv run --no-sync python` from the repository root. Each Python example below works on its own. Use fresh output paths when repeating an example, since KGLab protects existing files.
 
 ```python
 from kglab import Graph, Pipeline, datasets
@@ -42,13 +42,13 @@ sample = datasets.tiny()
 recipe = Pipeline.local()
 
 graph = recipe.build(sample.documents)
-graph.save("base.json")
+graph.save("output/base.json")
 print(len(graph.entities), "entities,", len(graph.facts), "facts")
 
 # Later, add new documents to the saved graph.
-expanded = recipe.add(Graph.load("base.json"), documents=sample.more_documents)
+expanded = recipe.add(Graph.load("output/base.json"), documents=sample.more_documents)
 print([len(fact.evidence) for fact in expanded.facts], "passages for each fact")
-expanded.export("graph.graphml")
+expanded.export("output/graph.graphml")
 ```
 
 ```text
@@ -58,14 +58,19 @@ expanded.export("graph.graphml")
 
 The two documents are "Alice works at Acme." and "Bob works at Acme.". The later batch repeats Alice's sentence, which adds a second passage to the same fact. It also contains "Alice never worked at Beta.", which adds no fact.
 
-For your own files, use `datasets.from_paths(["posts.jsonl"])`. For any other source, pass a generator of `Document` objects to `build`.
+To use your own files, replace `datasets.tiny()` with `datasets.from_paths("posts.jsonl")` and use `recipe.build(sample.documents)`. For other sources, pass a [generator of documents](examples/02_custom_source.py) to `build`. See the [tutorial](docs/tutorial.md#3-trace-a-fact-to-its-source) to trace a fact to the original text.
+
+The JSON file can be reopened and extended. GraphML is a view for other tools. For SQLite use `graph.save(SQLiteStore("output/base.db"))` and `Graph.load(SQLiteStore("output/base.db"))` with `SQLiteStore` imported from `kglab`.
 
 ## Compare two methods
 
 Replace one step and compare the result with the original. The first pipeline is the control.
 
 ```python
-from kglab import benchmark
+from kglab import Pipeline, benchmark, datasets
+
+sample = datasets.tiny()
+recipe = Pipeline.local()
 
 
 def separate_mentions(mentions):
@@ -76,7 +81,7 @@ def separate_mentions(mentions):
 trial = recipe.replace(resolver=separate_mentions)
 report = benchmark.compare({"base": recipe, "trial": trial}, dataset=sample)
 print(report.summary())
-report.save("comparison.json")
+report.save("output/comparison.json")
 ```
 
 ```text
@@ -95,16 +100,18 @@ trial: 2 difference(s) from base (1 split, 1 endpoints_changed)
 
 ## Command line
 
-Run these commands with `uv run`, or activate `.venv` first:
+Run these commands from the repository root in a terminal. The [first input](examples/data/first.jsonl) introduces Maya and Atlas. The [second](examples/data/more.jsonl) adds Lee. Both ship with the clone.
 
 ```bash
-kg-gen build --input a.jsonl --output a.json
-kg-gen add --graph a.json --input b.jsonl --output ab.json
-kg-gen export --graph ab.json --output ab.graphml
-kg-gen benchmark --dataset tiny --output report.json
+uv run --no-sync kg-gen build --input examples/data/first.jsonl --output output/demo/first.json
+uv run --no-sync kg-gen add --graph output/demo/first.json --input examples/data/more.jsonl --output output/demo/both.json
+uv run --no-sync kg-gen export --graph output/demo/both.json --output output/demo/both.graphml
+uv run --no-sync kg-gen benchmark --dataset tiny --output output/demo/report.json
 ```
 
-An input row needs a `text` field and should have an `id`, for example `{"id": "post-1", "text": "Alice works at Acme."}`. See [Input data](docs/input_data_format.md).
+The combined graph has three entities and two facts. The last command benchmarks two resolvers on the separate, labeled `tiny` dataset. To repeat the commands, change `output/demo` to a fresh directory throughout.
+
+For your own [input data](docs/input_data_format.md), start with one JSON object per line, such as `{"id":"post-1","text":"Maya founded Atlas."}`.
 
 ## Read results with care
 

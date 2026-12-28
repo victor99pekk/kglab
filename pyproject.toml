@@ -70,7 +70,7 @@ exclude = ["kglab.models", "kglab.models.*", "kglab.pipelines.llm", "kglab.pipel
 namespaces = false
 
 [tool.setuptools.package-data]
-"kglab" = ["resources/default_ontology.yaml", "data/fixtures/*.json"]
+"kglab" = ["py.typed", "resources/default_ontology.yaml", "data/fixtures/*.json"]
 # Bundle the benchmark gold datasets so stage benchmarks work out of the box
 # from any cwd / installed wheel (resolved via kglab.benchmark_pipeline._bundled).
 "kglab.benchmark_pipeline" = ["data/*.jsonl"]

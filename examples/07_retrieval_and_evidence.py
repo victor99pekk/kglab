@@ -53,7 +53,7 @@ def passages(graph: Graph, name: str) -> list[dict]:
     return [row for row in evidence_rows(graph) if name in (row["subject"], row["object"])]
 
 
-def accepted(row: dict) -> bool:
+def accepted(row: dict[str, object]) -> bool:
     """Stand in for a person who reads each passage and decides."""
     return row["subject"] == "Alice"
 

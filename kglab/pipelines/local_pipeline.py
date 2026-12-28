@@ -110,6 +110,7 @@ class Pipeline:
         return replace(self, **changes)
 
     def describe(self) -> dict[str, Any]:
+        """Return the stage names and settings recorded in a comparison report."""
         return {
             "transforms": [_describe(stage) for stage in self.transforms],
             "chunker": _describe(self.chunker),
@@ -118,11 +119,13 @@ class Pipeline:
         }
 
     def preparation_key(self) -> str | None:
+        """Identify the steps before resolution, or return None for an unkeyed stage."""
         return checkpoint.preparation_key(
             transforms=self.transforms, chunker=self.chunker, extractor=self.extractor
         )
 
     def extract(self, documents: Iterable[Document]) -> Extraction:
+        """Prepare documents once for reuse with different resolvers."""
         return checkpoint.extract(
             documents, transforms=self.transforms, chunker=self.chunker, extractor=self.extractor
         )
@@ -140,6 +143,11 @@ class Pipeline:
     def build(
         self, documents: Iterable[Document], *, store: str | PathLike[str] | _Store | None = None
     ) -> Graph:
+        """Build a graph from an iterable of documents such as ``datasets.tiny().documents``.
+
+        Pass a JSON path or a store such as ``SQLiteStore("graph.db")`` to save
+        the result. Existing files are protected. Use ``add`` to extend a graph.
+        """
         if store is not None and not isinstance(store, str | PathLike):
             _check(getattr(store, "save", None), "store.save", "snapshot", overwrite=False)
         graph = self._resolve(self.extract(documents))

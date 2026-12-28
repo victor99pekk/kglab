@@ -7,9 +7,8 @@ from pathlib import Path
 
 import yaml
 
-from kglab import Graph, Mention, Pipeline, datasets
+from kglab import Graph, Mention, Pipeline, benchmark, datasets
 from kglab.benchmark_pipeline import BenchmarkRunner, ExperimentConfig
-from kglab.benchmark_pipeline.paired import compare
 
 _MIGRATION = (
     "For direct runs use 'kg-gen build --input FILE --output GRAPH.json'. "
@@ -22,7 +21,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kg-gen",
         description="Build and compare knowledge graphs locally. Use fresh output paths.",
-        epilog=_MIGRATION,
+        epilog=(
+            "Try 'kg-gen build --input posts.jsonl --output graph.json'. "
+            "Run 'kg-gen build --help' for input formats and a sample row."
+        ),
         allow_abbrev=False,
     )
     parser.add_argument(
@@ -45,7 +47,15 @@ def _parser() -> argparse.ArgumentParser:
         if name in ("add", "export"):
             command.add_argument("--graph", type=Path, required=True, help="Input JSON snapshot.")
         if name in ("build", "add"):
-            command.add_argument("--input", "-i", type=Path, nargs="+", required=True)
+            command.add_argument(
+                "--input",
+                "-i",
+                type=Path,
+                nargs="+",
+                required=True,
+                help="English .jsonl, .json, .csv or .txt files or directories.",
+            )
+            command.epilog = 'Example .jsonl row: {"id":"A","text":"Alice works at Acme."}'
         if name == "benchmark":
             command.add_argument("--dataset", choices=["tiny"], required=True)
         command.add_argument(
@@ -90,11 +100,12 @@ def _run(args: argparse.Namespace) -> None:
         raise FileExistsError(f"{args.output} already exists. Choose a new --output path")
     if args.command == "export":
         Graph.load(args.graph).export(args.output)
+        print(f"Wrote GraphML to {args.output}")
         return
 
     local = Pipeline.local()
     if args.command == "benchmark":
-        report = compare(
+        report = benchmark.compare(
             {"exact": local, "per_occurrence": local.replace(resolver=_per_occurrence)},
             dataset=datasets.tiny(),
         )
@@ -110,6 +121,14 @@ def _run(args: argparse.Namespace) -> None:
     else:
         graph = local.build(documents)
     graph.save(args.output)
+    print(f"Wrote {args.output} (entities: {len(graph.entities)}, facts: {len(graph.facts)})")
+    if not graph.facts:
+        print(
+            "No facts matched. The English rules recognize whole sentences like "
+            '"Alice works at Acme." or "Alice founded Acme." '
+            "For other patterns use Pipeline.local().replace(extractor=...) in Python.",
+            file=sys.stderr,
+        )
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -81,6 +81,33 @@ def test_json_append_order_and_source_oracle(tmp_path):
     assert set(nx.read_graphml(output).edges) == set(graph.to_networkx().edges)
 
 
+def test_store_and_snapshot_errors_explain_how_to_reopen(tmp_path):
+    graph = _resolve(_extraction(A))
+    db = tmp_path / "saved.db"
+    graph.save(SQLiteStore(db))
+    with pytest.raises(ValueError, match="Graph.load.*SQLiteStore"):
+        Graph.load(db)
+    with pytest.raises(ValueError, match="SQLiteStore"):
+        graph.save(db, overwrite=True)
+    assert Graph.load(SQLiteStore(db)).snapshot == graph.snapshot
+    with pytest.raises(TypeError, match="JSON path"):
+        Graph.load(None)
+    with pytest.raises(TypeError, match="JSON path"):
+        graph.save(None)
+    view = graph.export(tmp_path / "view.graphml")
+    with pytest.raises(ValueError, match="original JSON snapshot"):
+        Graph.load(view)
+
+    snapshot = graph.save(tmp_path / "graph.json")
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        graph.save(snapshot)
+    with pytest.raises(ValueError, match=".db"):
+        graph.save(SQLiteStore(snapshot), overwrite=True)
+    with pytest.raises(ValueError, match=".graphml"):
+        graph.export(snapshot, overwrite=True)
+    assert Graph.load(snapshot).snapshot == graph.snapshot
+
+
 def test_graph_and_traversal_views_are_independent():
     source = _resolve(_extraction(replace(A, metadata={"tags": [{"labels": ["α"]}]}))).snapshot
     before = to_record(source)

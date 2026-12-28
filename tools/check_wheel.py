@@ -35,6 +35,7 @@ CASES = Path("tests/test_release_workflow.py")
 EXPERIMENT = Path("experiments/kg/001_baseline")
 
 RESOURCES = (
+    "kglab/py.typed",
     "kglab/resources/default_ontology.yaml",
     "kglab/data/fixtures/tiny.json",
     "kglab/data/fixtures/tiny_labels.json",
