@@ -2,10 +2,10 @@
 
 Each file is one short program that uses the public interface. The first lines of a file say what it shows and list its exact output. All of them run offline with the core install, without a model or credentials.
 
-From a clone, run one with:
+After [installation](../README.md#install), run a program from the repository root.
 
 ```bash
-uv run python examples/01_quickstart.py
+uv run --no-sync python examples/01_quickstart.py
 ```
 
 | Example | Shows |

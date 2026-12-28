@@ -199,24 +199,22 @@ def test_published_blocks_run_in_order(run, tmp_path, page):
 
 
 def test_documented_commands_agree_with_python(run, tmp_path):
-    sample = datasets.tiny()
-    for name, documents in (("a", sample.documents), ("b", sample.more_documents)):
-        rows = [{"id": doc.doc_id, "text": doc.content, "source": doc.source} for doc in documents]
-        (tmp_path / f"{name}.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
-        )
+    inputs = tmp_path / "examples/data"
+    shutil.copytree(ROOT / "examples/data", inputs)
     commands = documented_commands(ROOT / "README.md")
     assert [line.split()[1] for line in commands] == ["build", "add", "export", "benchmark"]
     for command in commands:
         run("-m", "kglab.cli", *command.split()[1:], cwd=tmp_path)
 
     recipe = Pipeline.local()
-    base = recipe.build(sample.documents)
-    assert Graph.load(tmp_path / "a.json").snapshot == base.snapshot
-    expanded = recipe.add(base, documents=sample.more_documents)
-    assert Graph.load(tmp_path / "ab.json").snapshot == expanded.snapshot
-    assert (tmp_path / "ab.graphml").stat().st_size
-    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    output = tmp_path / "output/demo"
+    base = recipe.build(datasets.from_paths(inputs / "first.jsonl").documents)
+    assert Graph.load(output / "first.json").snapshot == base.snapshot
+    expanded = recipe.add(base, documents=datasets.from_paths(inputs / "more.jsonl").documents)
+    assert Graph.load(output / "both.json").snapshot == expanded.snapshot
+    assert (len(expanded.entities), len(expanded.facts)) == (3, 2)
+    assert (output / "both.graphml").stat().st_size
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
     results = report["results"]
     assert set(results) == {"exact", "per_occurrence"}
     assert results["exact"]["metrics"]["facts"]["f1"] == 1
@@ -242,7 +240,7 @@ def test_documented_yaml_exports_the_same_graph(run, tmp_path):
 
 def documented_commands(page: Path) -> list[str]:
     code = re.findall(r"```bash\n(.*?)```", markdown(page), re.DOTALL)
-    return re.findall(r"(?m)^(?:uv run )?(kg-gen .*)$", "\n".join(code))
+    return re.findall(r"(?m)^(?:uv run (?:--no-sync |--locked )?)?(kg-gen .*)$", "\n".join(code))
 
 
 def test_every_example_is_listed_and_states_its_output():
@@ -295,9 +293,25 @@ def test_local_links_resolve(page):
             assert anchor in slugs(target), link
 
 
+def test_readme_python_examples_also_work_independently(run, tmp_path):
+    for index, (code, expected, _) in enumerate(blocks(ROOT / "README.md")):
+        cwd = tmp_path / str(index)
+        cwd.mkdir()
+        script = tmp_path / f"{index}.py"
+        script.write_text(code, encoding="utf-8")
+        printed = run_offline(run, script, cwd=cwd)
+        assert without_seconds(printed) == without_seconds(expected)
+
+
 def test_site_links_to_maintained_pages():
     site = (ROOT / "docs/index.html").read_text(encoding="utf-8")
-    linked = re.findall(r"github\.com/victor99pekk/kglab/blob/main/([^\"#]+)", site)
+    readme = markdown(ROOT / "README.md")
+    install = re.search(r"```bash\n(.*?)```", readme, re.DOTALL)[1].strip()
+    assert install in site
+    clone = install.splitlines()[0]
+    assert clone in markdown(ROOT / "CONTRIBUTING.md")
+    branch = re.search(r"git clone --branch (\S+)", clone)[1]
+    linked = re.findall(rf"github\.com/victor99pekk/kglab/blob/{re.escape(branch)}/([^\"#]+)", site)
     assert set(linked) >= {"README.md", "examples/README.md", "docs/tutorial.md"}
     assert all(ROOT / name in GUIDES for name in linked)
 

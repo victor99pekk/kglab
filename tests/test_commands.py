@@ -107,6 +107,34 @@ def test_installed_commands_match_python(tmp_path):
     }
 
 
+def test_cli_explains_an_empty_result_and_how_to_get_a_fact(tmp_path):
+    help_text = run(tmp_path, "build", "--help").stdout
+    assert ".jsonl" in help_text and ".txt" in help_text
+    assert '{"id":"A","text":"Alice works at Acme."}' in help_text
+    (tmp_path / "first.txt").write_text("The company employs Alice.")
+    done = run(tmp_path, "build", "-i", "first.txt", "-o", "first.json")
+    assert "first.json" in done.stdout and "facts: 0" in done.stdout
+    assert "Alice works at Acme." in done.stderr and "extractor" in done.stderr
+    assert not Graph.load(tmp_path / "first.json").facts
+    (tmp_path / "next.txt").write_text("Alice works at Acme.")
+    added = run(tmp_path, "add", "--graph", "first.json", "-i", "next.txt", "-o", "both.json")
+    assert "entities: 2, facts: 1" in added.stdout
+    assert "No facts" not in added.stderr
+    exported = run(tmp_path, "export", "--graph", "both.json", "-o", "both.graphml")
+    assert "both.graphml" in exported.stdout
+
+
+def test_cli_rejects_mixed_up_documents_snapshots_and_views(tmp_path):
+    source = tmp_path / "posts.jsonl"
+    source.write_text('{"text":"Alice founded Acme."}\n')
+    error = run(tmp_path, "export", "--graph", source, "-o", "out.graphml", status=1)
+    assert "posts.jsonl" in error.stderr and "JSON snapshot" in error.stderr
+    for name in ("graph.db", "graph.SQLITE3", "graph.graphml", "graph.jsonl"):
+        error = run(tmp_path, "build", "-i", source, "-o", name, status=1)
+        assert name in error.stderr and ".json" in error.stderr
+    assert list(tmp_path.iterdir()) == [source]
+
+
 def test_benchmark_reports_both_resolvers(tmp_path):
     output = tmp_path / "paired report.json"
     args = ["benchmark", "--dataset", "tiny", "--output", str(output)]

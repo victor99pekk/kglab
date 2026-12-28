@@ -292,6 +292,37 @@ def test_a_one_shot_source_is_read_once(wrap):
     assert [r["metrics"]["counts"]["facts"] for r in report.results.values()] == [2, 2]
 
 
+@pytest.mark.parametrize("labeled", [True, False])
+def test_repeated_documents_match_the_graph_and_report(labeled):
+    sample = datasets.tiny()
+    a, b = sample.documents
+    rows = (b, b, a)
+    source = replace(sample, documents=rows) if labeled else iter(rows)
+    observed = []
+
+    def external(documents):
+        observed.append(documents)
+        return LocalPipeline.local().build(documents)
+
+    methods = {"local": LocalPipeline.local(), "external": BuildOnly(external)}
+    report = compare(methods, dataset=source)
+    assert observed == [(b, a)]
+    assert report.dataset["documents"] == 2
+    assert report.dataset["document_ids"] == ["B", "A"]
+    assert report.dataset["input_digest"] == input_digest((b, a))
+    assert report.graphs["local"].snapshot == report.graphs["external"].snapshot
+    for result in report.results.values():
+        facts = result["metrics"]["facts"]
+        if labeled:
+            assert facts["f1"] == 1
+        else:
+            assert facts["status"] == "no_labels"
+
+    with pytest.raises(ValueError, match="different text"):
+        compare(methods, dataset=[a, replace(a, content="Alice founded Beta.")])
+    assert len(observed) == 1
+
+
 def test_unlabeled_input_is_described_but_not_scored():
     report = compare(
         {"base": Recipe(), "trial": Recipe(resolver=separate_mentions)},

@@ -72,6 +72,8 @@ class Graph:
         """Save to a JSON path or an injected store and return the writer's result."""
         if isinstance(target, str | PathLike):
             return save_json(self._snapshot, Path(target), overwrite=overwrite)
+        if not callable(getattr(target, "save", None)):
+            raise TypeError("Expected a JSON path or a store with save(snapshot, overwrite=...).")
         return target.save(self.snapshot, overwrite=overwrite)
 
     @classmethod
@@ -79,6 +81,8 @@ class Graph:
         """Read a complete snapshot from a JSON path or an injected store."""
         if isinstance(target, str | PathLike):
             return cls(load_json(Path(target)))
+        if not callable(getattr(target, "load", None)):
+            raise TypeError("Expected a JSON path or a store with load().")
         return cls(target.load())
 
     def export(self, path: str | PathLike[str], *, overwrite: bool = False) -> Path:

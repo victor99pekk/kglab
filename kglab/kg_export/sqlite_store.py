@@ -18,7 +18,7 @@ from kglab._shared.records import (
     unique_fields,
     validate,
 )
-from kglab.kg_export.snapshot import _atomic_output
+from kglab.kg_export.snapshot import _atomic_output, _check_format
 
 __all__ = ["SQLiteStore"]
 
@@ -170,10 +170,13 @@ class SQLiteStore:
         """Publish a new database or transactionally replace only KGLab's records."""
         if not isinstance(snapshot, Snapshot):
             raise TypeError("Expected a Snapshot")
+        _check_format(self.path, ".db")
         validate(snapshot)
         if self.path.exists():
             if not overwrite:
-                raise FileExistsError(self.path)
+                raise FileExistsError(
+                    f"{self.path} already exists. Choose a new path or pass overwrite=True."
+                )
             with _transaction(self.path, write=True) as db:
                 _check_schema(db)
                 for table in _SCHEMA:

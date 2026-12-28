@@ -7,7 +7,7 @@ Thank you for contributing to KGLab.
 Use Python 3.12 for development. Changes must also work on 3.11.
 
 ```bash
-git clone https://github.com/victor99pekk/kglab.git
+git clone --branch integration/kglab https://github.com/victor99pekk/kglab.git
 cd kglab
 uv sync --locked --python 3.12 --extra dev
 uv run --no-sync python -m pytest -q -o addopts= --tb=short
@@ -20,6 +20,7 @@ The tests need no network, credentials or downloaded model. Tests of optional fe
 ```bash
 uv run --no-sync ruff check kglab tests examples tools
 uv run --no-sync ruff format --check examples tests/test_examples.py
+uv run --no-sync mypy --python-version 3.12 kglab ml examples
 uv run --no-sync python -m pytest -q -o addopts= --tb=short
 git diff --check
 ```

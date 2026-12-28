@@ -32,6 +32,15 @@ def _separate(mentions):
     return {m.id: "occurrence:" + m.id for m in mentions}
 
 
+@pytest.mark.parametrize(
+    ("source", "hint"),
+    [(SAMPLE, "dataset.documents"), (A, r"\[document\]"), ("posts.jsonl", "datasets.from_paths")],
+)
+def test_build_explains_how_to_supply_documents(source, hint):
+    with pytest.raises(TypeError, match=hint):
+        Pipeline.local().build(source)
+
+
 def test_default_and_replacement_are_independent():
     base = Pipeline.local()
     assert LocalPipeline is Pipeline

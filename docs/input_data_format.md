@@ -9,7 +9,7 @@ KGLab reads text into `Document` objects. There are four ways to get them:
 | A Wikipedia sample | `datasets.wikipedia(path=..., count=..., seed=...)` | On the first call only |
 | Anything else | A generator of `Document` objects | Up to your code |
 
-The first three return a `Dataset`. Pass its `documents` to a pipeline.
+The first three return a `Dataset`. Pass `dataset.documents` to `recipe.build` and the full `dataset` to `benchmark.compare` so only the scorer sees the labels. Both paths count repeated, identical document IDs once and reject conflicting records.
 
 ## Files
 

@@ -279,13 +279,17 @@ def _freeze(dataset: Dataset | Iterable[Document]) -> tuple[Dataset, dict[str, D
     if isinstance(dataset, Dataset):
         if dataset.labels is not None and not isinstance(dataset.labels, Labels):
             raise TypeError(f"Expected Labels or None, got {_name(type(dataset.labels))}")
-        documents = dataset.documents
+        documents: Iterable[Document] = dataset.documents
     elif isinstance(dataset, Iterable):
-        documents = tuple(dataset)
+        documents = dataset
     else:
         raise TypeError(f"Expected a Dataset or Documents, got {_name(type(dataset))}")
     distinct = {doc.doc_id: doc for doc in read_documents(documents)}
-    return replace(dataset) if isinstance(dataset, Dataset) else Dataset(documents), distinct
+    # Count and pass each document ID once, in first-seen order.
+    batch = tuple(distinct.values())
+    if isinstance(dataset, Dataset):
+        return replace(dataset, documents=batch, more_documents=()), distinct
+    return Dataset(batch), distinct
 
 
 def _describe_dataset(dataset: Dataset) -> dict[str, Any]:

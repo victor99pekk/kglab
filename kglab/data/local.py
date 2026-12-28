@@ -63,6 +63,17 @@ def read_documents(
         ValueError: If a record is malformed, has an unsupported language or changes
             an ID that was already read, or if there are no documents at all.
     """
+    if isinstance(documents, Dataset):
+        raise TypeError(
+            "Pass dataset.documents to the pipeline. Use the full Dataset for benchmark.compare."
+        )
+    if isinstance(documents, Document):
+        raise TypeError("Expected an iterable of documents. Pass a single Document as [document].")
+    if isinstance(documents, str | os.PathLike):
+        raise TypeError(
+            f"document 1: expected a Document, got {type(documents).__name__}. "
+            "For files use datasets.from_paths(path).documents."
+        )
     items = ((f"document {number}", item) for number, item in enumerate(documents, start=1))
     return _read(items, languages, "no documents to read. A generator can be read only once")
 

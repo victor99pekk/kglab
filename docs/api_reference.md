@@ -55,6 +55,8 @@ Built-in steps are `sentences` and `whole` in `kglab.preprocess.local`, `rules` 
 | `add_facts(facts, *, entities=())` | A new graph with reviewed facts. Each needs a manual source. |
 | `to_networkx()` | A new `networkx.DiGraph` that also has document and chunk nodes |
 
+Use `graph.save("graph.json")` for a snapshot and `graph.export("graph.graphml")` for a view. For SQLite, pass `SQLiteStore("graph.db")` to both `graph.save` and `Graph.load`. Writers reject conflicting file extensions.
+
 `SQLiteStore(path)` has `save(snapshot, *, overwrite=False)` and `load()`. Any object with these two methods can be a store.
 
 ## Records

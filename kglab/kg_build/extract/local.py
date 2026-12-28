@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import NamedTuple, TypeAlias
+from typing import NamedTuple, Protocol, TypeAlias, cast
 
 from kglab._shared.records import (
     Candidate,
@@ -198,9 +198,13 @@ def _check_mentions(mentions: tuple[Mention, ...], chunk: Chunk) -> None:
             raise ValueError(f"Invalid mention {mention.id!r} outside chunk {chunk.id!r}")
 
 
-def compose(
-    entities: EntityCallback, relations: RelationCallback
-) -> Callable[[Document, Chunk], Extracted]:
+class _ComposedExtractor(Protocol):
+    cache_key: object
+
+    def __call__(self, document: Document, chunk: Chunk) -> Extracted: ...
+
+
+def compose(entities: EntityCallback, relations: RelationCallback) -> _ComposedExtractor:
     """Join an entity callback and a relation callback into one extractor.
 
     ``entities(document, chunk)`` returns mentions. ``relations(document, chunk,
@@ -224,7 +228,9 @@ def compose(
         validate_extraction_rows((document,), (chunk,), mentions, candidates)
         return mentions, candidates
 
-    return extract
+    composed = cast(_ComposedExtractor, extract)
+    composed.cache_key = None
+    return composed
 
 
 __all__ = ["RULES_VERSION", "Statement", "compose", "rules", "statements"]
