@@ -7,7 +7,7 @@ Thank you for contributing to KGLab.
 Use Python 3.12 for development. Changes must also work on 3.11.
 
 ```bash
-git clone --branch integration/kglab https://github.com/victor99pekk/kglab.git
+git clone --branch main https://github.com/victor99pekk/kglab.git
 cd kglab
 uv sync --locked --python 3.12 --extra dev
 uv run --no-sync python -m pytest -q -o addopts= --tb=short

@@ -9,10 +9,10 @@ It is for researchers who want to change one step, such as extraction or entity 
 
 ## Install
 
-Use the `integration/kglab` branch for this version. **The `kglab` package on PyPI is unrelated.** Install [uv](https://docs.astral.sh/uv/) and Git, then run these commands in a terminal. KGLab supports Python 3.11 and 3.12.
+**The `kglab` package on PyPI is unrelated.** Install [uv](https://docs.astral.sh/uv/) and Git, then run these commands in a terminal. KGLab supports Python 3.11 and 3.12.
 
 ```bash
-git clone --branch integration/kglab https://github.com/victor99pekk/kglab.git
+git clone --branch main https://github.com/victor99pekk/kglab.git
 cd kglab
 uv sync --locked --python 3.12
 uv run --no-sync python examples/01_quickstart.py
