@@ -1,0 +1,44 @@
+{
+  "changed_revision": {
+    "existing": {"id": "A", "text": "Alice works at Acme.", "source": "kglab:tiny/A", "language": "en"},
+    "incoming": {"id": "A", "text": "Alice works at Beta.", "source": "kglab:tiny/A", "language": "en"},
+    "expected": "reject"
+  },
+  "missing_endpoint": {
+    "documents": [
+      {"id": "missing-1", "text": "Alice works at Acme.", "source": "fixture:missing-1", "language": "en"}
+    ],
+    "mentions": [
+      {"doc_id": "missing-1", "start": 0, "end": 5, "type": "PERSON", "key": "person:alice", "text": "Alice"}
+    ],
+    "facts": [
+      ["person:alice", "works_at", "org:acme"]
+    ],
+    "missing_keys": ["org:acme"],
+    "expected": "reject"
+  },
+  "unsupported_language": {
+    "documents": [
+      {"id": "language-1", "text": "Alice travaille chez Acme.", "source": "fixture:language-1", "language": "fr"}
+    ],
+    "supported": ["en"],
+    "expected": "reject"
+  },
+  "unknown_schema": {
+    "payload": {
+      "schema_version": 999,
+      "extraction": {
+        "documents": [],
+        "chunks": [],
+        "mentions": [],
+        "candidates": [],
+        "fingerprint": "synthetic"
+      },
+      "membership": {},
+      "entities": [],
+      "facts": []
+    },
+    "known_version": 1,
+    "expected": "reject"
+  }
+}

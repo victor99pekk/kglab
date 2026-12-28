@@ -4,9 +4,11 @@ import json
 import logging
 import os
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from kglab.kg_export.graph_store.json import _read_graph
 from kglab.kg_export.neo4j.builder import _safe_rel_type, ensure_schema
 
 logger = logging.getLogger(__name__)
@@ -135,10 +137,13 @@ def _get_connection(
     password: str | None = None,
 ):
     """Create a Neo4j driver using explicit values or environment defaults."""
-    from neo4j import GraphDatabase
+    try:
+        from neo4j import GraphDatabase
+    except ImportError:
+        raise RuntimeError("Install the neo4j extra to use the Neo4j adapter") from None
 
-    uri = uri or os.environ.get("NEO4J_URI", "")
-    user = user or os.environ.get("NEO4J_USER", "")
+    uri = uri if uri is not None else os.environ.get("NEO4J_URI", "")
+    user = user if user is not None else os.environ.get("NEO4J_USER", "")
     password = password if password is not None else os.environ.get("NEO4J_PASSWORD", "")
 
     if not uri or not user or not password:
@@ -147,7 +152,28 @@ def _get_connection(
             "and NEO4J_PASSWORD are defined in .env"
         )
 
-    return GraphDatabase.driver(uri, auth=(user, password))
+    try:
+        return GraphDatabase.driver(uri, auth=(user, password))
+    except Exception:
+        raise RuntimeError(
+            "Could not initialize the Neo4j driver. Check connection options."
+        ) from None
+
+
+@contextmanager
+def _session(*, uri: str | None, user: str | None, password: str | None):
+    # Driver errors can include the URI, credentials or application data.
+    try:
+        driver = _get_connection(uri=uri, user=user, password=password)
+        try:
+            with driver.session() as session:
+                yield session
+        finally:
+            driver.close()
+    except Exception:
+        raise RuntimeError(
+            "Neo4j operation failed. Check the neo4j extra, connection and permissions."
+        ) from None
 
 
 def clear_database(
@@ -157,167 +183,46 @@ def clear_database(
     password: str | None = None,
 ) -> None:
     """Delete all nodes and relationships from the Neo4j database."""
-    driver = _get_connection(uri=uri, user=user, password=password)
-    with driver.session() as session:
+    with _session(uri=uri, user=user, password=password) as session:
         session.run("MATCH (n) DETACH DELETE n").consume()
-        logger.info("Cleared all nodes and relationships from Neo4j")
-    driver.close()
 
 
-def _canonical_nodes(data: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return canonical entity records, enriched by graph-only properties.
+def validate_upload(data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Project a parsed export to validated upload rows, without a driver."""
+    graph, snapshot = _read_graph(data)
+    nodes = [dict(attrs, id=key) for key, attrs in graph.nodes(data=True)]
+    entity_ids = {e.id for e in snapshot.entities} if snapshot is not None else set()
+    mentions: dict[str, list[str]] = defaultdict(list)
+    if snapshot is not None:
+        for mention, entity in snapshot.membership.items():
+            mentions[entity].append(mention)
+    for node in nodes:
+        # A domain entity can itself have a type named Document or Chunk.
+        node.pop("_entity", None)
+        if node["id"] in entity_ids:
+            node["mentionIds"] = mentions[node["id"]]
+            if node.get("type") in ("Document", "Chunk"):
+                node["_entity"] = True
 
-    Current exports contain both resolved ``entities`` and derived graph nodes.
-    Entity records are authoritative; graph nodes provide computed properties
-    such as PageRank and backward-compatible endpoint placeholders.
-    """
-    graph_nodes = data.get("graph", {}).get("nodes", [])
-    graph_by_id = {
-        node["id"]: dict(node) for node in graph_nodes if isinstance(node, dict) and node.get("id")
-    }
-    if "entities" not in data:
-        return list(graph_by_id.values())
-
-    canonical: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for entity in data.get("entities", []):
-        if not isinstance(entity, dict) or not entity.get("id"):
-            continue
-        node_id = str(entity["id"])
-        graph_node = graph_by_id.get(node_id, {})
-        merged = {**graph_node, **entity, "id": node_id}
-        if "importanceScore" in graph_node:
-            merged["importanceScore"] = graph_node["importanceScore"]
-        canonical.append(merged)
-        seen.add(node_id)
-
-    canonical.extend(node for node_id, node in graph_by_id.items() if node_id not in seen)
-    return canonical
-
-
-def _triple_record(triple: Any) -> dict[str, Any]:
-    """Normalize one exported triple dict or positional record."""
-    if isinstance(triple, dict):
-        record = {
-            "source": triple.get("subject", triple.get("source", "")),
-            "predicate": triple.get("predicate", triple.get("type", "")),
-            "target": triple.get("object", triple.get("target", "")),
-            "evidence_sentence": triple.get("evidence_sentence", ""),
-            "source_chunk_id": triple.get("source_chunk_id", ""),
-            "description": triple.get("description", ""),
-        }
-        if triple.get("source_chunk_ids"):
-            record["source_chunk_ids"] = triple["source_chunk_ids"]
-        return record
-
-    if not isinstance(triple, list | tuple) or len(triple) < 3:
-        raise ValueError(f"Invalid triple record: {triple!r}")
-    return {
-        "source": triple[0],
-        "predicate": triple[1],
-        "target": triple[2],
-        "evidence_sentence": triple[3] if len(triple) > 3 else "",
-        "source_chunk_id": triple[4] if len(triple) > 4 else "",
-        "description": triple[5] if len(triple) > 5 else "",
-    }
-
-
-def _legacy_edge_records(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Recover individual relationship records from legacy graph edges."""
-    records: list[dict[str, Any]] = []
-    for edge in edges:
-        source = edge.get("source", "")
-        target = edge.get("target", "")
-        predicates = edge.get("predicates") or [edge.get("type", "related_to")]
-        relation_records = edge.get("relations", [])
-
-        for predicate in predicates:
-            matching = [
-                relation for relation in relation_records if relation.get("predicate") == predicate
-            ]
-            if not matching:
-                records.append(
-                    {
-                        "source": source,
-                        "predicate": predicate,
-                        "target": target,
-                        "evidence_sentence": "",
-                        "source_chunk_ids": edge.get("source_chunk_ids", []),
-                        "description": edge.get("description", ""),
-                    }
-                )
-                continue
-
-            for relation in matching:
-                records.append(
-                    {
-                        "source": source,
-                        "predicate": predicate,
-                        "target": target,
-                        "evidence_sentence": relation.get("evidence_sentence", ""),
-                        "source_chunk_id": relation.get("source_chunk_id", ""),
-                        "description": relation.get("description", ""),
-                    }
-                )
-    return records
-
-
-def _canonical_relationships(data: dict[str, Any]) -> list[dict[str, Any]]:
-    """Prefer canonical triples and fall back to legacy graph edges."""
-    if "triples" in data:
-        return [_triple_record(triple) for triple in data.get("triples", [])]
-    return _legacy_edge_records(data.get("graph", {}).get("edges", []))
-
-
-def _validate_endpoints(
-    nodes: list[dict[str, Any]],
-    relationships: list[dict[str, Any]],
-) -> None:
-    """Reject missing endpoints and structurally invalid relationships."""
-    node_types = {
-        str(node["id"]): str(node.get("type", "Entity")) for node in nodes if node.get("id")
-    }
-    node_ids = set(node_types)
-    missing = sorted(
-        {
-            str(endpoint)
-            for relationship in relationships
-            for endpoint in (relationship.get("source", ""), relationship.get("target", ""))
-            if endpoint and str(endpoint) not in node_ids
-        }
-    )
-    if missing:
-        preview = ", ".join(missing[:5])
-        remainder = len(missing) - 5
-        if remainder > 0:
-            preview += f", and {remainder} more"
-        raise ValueError(f"Relationship endpoint(s) missing from node records: {preview}")
-
-    expected_types = {
-        "APPEARS_IN": ("Entity", "Chunk"),
-        "PART_OF": ("Chunk", "Document"),
-        "NEXT": ("Chunk", "Chunk"),
-    }
-    violations: list[str] = []
-    for relationship in relationships:
-        predicate = _safe_rel_type(str(relationship.get("predicate", "")))
-        expected = expected_types.get(predicate)
-        if expected is None:
-            continue
-        source = str(relationship.get("source", ""))
-        target = str(relationship.get("target", ""))
-        source_type = node_types.get(source, "")
-        target_type = node_types.get(target, "")
-        source_matches = (
-            expected[0] == "Entity" and source_type not in {"Chunk", "Document"}
-        ) or source_type == expected[0]
-        if not source_matches or target_type != expected[1]:
-            violations.append(
-                f"{predicate}: expected {expected[0]}->{expected[1]}, "
-                f"got {source_type}->{target_type} ({source}->{target})"
-            )
-    if violations:
-        raise ValueError(f"Invalid structural relationship(s): {'; '.join(violations[:5])}")
+    relationships = []
+    for source, target, attrs in graph.edges(data=True):
+        for index, relation in enumerate(attrs["relations"]):
+            record = dict(relation)
+            if "source" in record:
+                record["evidence_source"] = record.pop("source")
+            record.update(source=source, target=target)
+            if snapshot is None and index == 0 and len(attrs["predicates"]) == 1:
+                for key in (
+                    "source_chunk_ids",
+                    "source_texts",
+                    "description",
+                    "evidence_sentence",
+                    "source_chunk_id",
+                ):
+                    if key in attrs:
+                        record.setdefault(key, attrs[key])
+            relationships.append(record)
+    return nodes, relationships
 
 
 def upload_graph(
@@ -328,63 +233,25 @@ def upload_graph(
     user: str | None = None,
     password: str | None = None,
 ) -> None:
-    """Upload canonical entities and triples from a KG export.
+    """Merge a snapshot or legacy JSON export. Reset separately with clear_database().
 
-    Older exports without top-level ``entities`` or ``triples`` fall back to
-    their derived graph nodes and edges. Connection arguments override the
-    corresponding ``NEO4J_*`` environment variables when provided.
-
-    Args:
-        json_path: Path to ``knowledge_graph.json``.
-        clear: If True, wipe the database before uploading.
-        uri: Neo4j bolt URI (overrides ``NEO4J_URI`` env var).
-        user: Neo4j username (overrides ``NEO4J_USER`` env var).
-        password: Neo4j password (overrides ``NEO4J_PASSWORD`` env var).
+    Explicit connection values override NEO4J_URI, NEO4J_USER and NEO4J_PASSWORD.
+    Uploads retain earlier data, including sources absent from this export.
     """
-    json_path = Path(json_path)
-    if not json_path.exists():
-        raise FileNotFoundError(f"Graph file not found: {json_path}")
+    if clear:
+        raise ValueError(
+            "clear=True is no longer supported. Use clear_database() separately for a full reset."
+        )
+    with Path(json_path).open(encoding="utf-8") as handle:
+        nodes, relationships = validate_upload(json.load(handle))
 
-    with open(json_path, encoding="utf-8") as f:
-        data = json.load(f)
-
-    nodes = _canonical_nodes(data)
-    relationships = _canonical_relationships(data)
-    _validate_endpoints(nodes, relationships)
-
-    driver = _get_connection(uri=uri, user=user, password=password)
-    # Build a node-type lookup so relationship MATCH can use label-specific indexes
-    id_to_type: dict[str, str] = {
-        node["id"]: node.get("type", "Entity") for node in nodes if "id" in node
-    }
-
-    try:
-        with driver.session() as session:
-            if clear:
-                logger.info("Clearing existing Neo4j data...")
-                session.run("MATCH (n) DETACH DELETE n")
-                ensure_schema(session)
-            else:
-                ensure_schema(session)
-                replace_documents(
-                    session,
-                    [node.get("id", "") for node in nodes if node.get("type") == "Document"],
-                )
-
-            node_rows = _categorize_nodes(nodes)
-            for label in ("Chunk", "Document", "Entity"):
-                _upload_nodes_batched(session, label, node_rows[label])
-
-            logger.info("Uploading %d relationship records...", len(relationships))
-            _upload_relationships_batched(session, relationships, id_to_type)
-    finally:
-        driver.close()
-
-    logger.info(
-        "Successfully uploaded %d nodes and %d relationship records to Neo4j",
-        len(nodes),
-        len(relationships),
-    )
+    node_rows = _categorize_nodes(nodes)
+    labels = {row["id"]: label for label, rows in node_rows.items() for row in rows}
+    with _session(uri=uri, user=user, password=password) as session:
+        ensure_schema(session)
+        for label, rows in node_rows.items():
+            _upload_nodes_batched(session, label, rows)
+        _upload_relationships_batched(session, relationships, labels)
 
 
 BATCH_SIZE = 5000
@@ -400,6 +267,14 @@ _PROVENANCE_KEYS = (
     "content_hash",
     "inferred_type",
 )
+_SNAPSHOT_KEYS = (
+    "mentionIds",
+    "content",
+    "language",
+    "doc_id",
+    "start",
+    "end",
+)
 
 
 def _categorize_nodes(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -411,9 +286,21 @@ def _categorize_nodes(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, A
     }
     for node in nodes:
         node_type = node.get("type", "Entity")
-        provenance = {key: node[key] for key in _PROVENANCE_KEYS if node.get(key) not in (None, "")}
+        metadata = node.get("metadata")
+        provenance = {
+            key: metadata[key]
+            for key in _PROVENANCE_KEYS
+            if isinstance(metadata, dict) and isinstance(metadata.get(key), str) and metadata[key]
+        }
+        provenance.update(
+            {
+                key: node[key]
+                for key in (*_PROVENANCE_KEYS, *_SNAPSHOT_KEYS)
+                if node.get(key) not in (None, "")
+            }
+        )
 
-        if node_type == "Chunk":
+        if node_type == "Chunk" and not node.get("_entity"):
             source = node.get("source", "")
             if isinstance(source, list):
                 source = source[0] if source else ""
@@ -429,7 +316,7 @@ def _categorize_nodes(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, A
                     "provenance": provenance,
                 }
             )
-        elif node_type == "Document":
+        elif node_type == "Document" and not node.get("_entity"):
             categorized["Document"].append(
                 {
                     "id": node.get("id", ""),
@@ -539,66 +426,50 @@ _LABEL_QUERIES: dict[tuple[str, str], str] = {
 }
 
 
-def _neo4j_label(node_type: str) -> str:
-    """Map a node type to the Neo4j label used at upload time.
-
-    Chunk and Document keep their labels; all entity subtypes (PERSON, ORG, etc.)
-    are stored under the ``Entity`` label.
-    """
-    if node_type in ("Chunk", "Document"):
-        return node_type
-    return "Entity"
-
-
 def _relationship_buckets(
     relationships: list[dict[str, Any]],
-    id_to_type: dict[str, str],
+    labels: dict[str, str],
 ) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
-    """Aggregate one bounded relationship batch by endpoints and predicate."""
-    aggregated: dict[tuple[str, str, str, str, str], dict[str, set[str]]] = defaultdict(
-        lambda: {
-            "descriptions": set(),
-            "evidence_sentences": set(),
-            "source_chunk_ids": set(),
-        }
+    """Keep distinct domain keys even when Cypher type sanitization collides."""
+    aggregated: dict[tuple[str, str, str], dict[str, set[str]]] = defaultdict(
+        lambda: defaultdict(set)
     )
-    for relationship in relationships:
-        source = str(relationship.get("source", ""))
-        target = str(relationship.get("target", ""))
-        predicate = _safe_rel_type(str(relationship.get("predicate", "")))
-        if not source or not target:
+    for row in relationships:
+        metadata = aggregated[row["source"], row["target"], row["predicate"]]
+        if row["predicate"].upper() in _STRUCTURAL_RELATIONSHIPS:
             continue
-
-        source_label = _neo4j_label(id_to_type.get(source, "Entity"))
-        target_label = _neo4j_label(id_to_type.get(target, "Entity"))
-        key = (source, target, predicate, source_label, target_label)
-        metadata = aggregated[key]
-
-        if predicate not in _STRUCTURAL_RELATIONSHIPS:
-            source_chunk_ids = relationship.get("source_chunk_ids", [])
-            if isinstance(source_chunk_ids, str):
-                source_chunk_ids = [source_chunk_ids]
-            elif not isinstance(source_chunk_ids, list | tuple | set):
-                source_chunk_ids = [source_chunk_ids] if source_chunk_ids else []
-            source_chunk_id = relationship.get("source_chunk_id", "")
-            if source_chunk_id:
-                source_chunk_ids = [*source_chunk_ids, source_chunk_id]
-            metadata["source_chunk_ids"].update(
-                str(chunk_id) for chunk_id in source_chunk_ids if chunk_id
-            )
-            evidence = relationship.get("evidence_sentence", "")
-            if evidence:
-                metadata["evidence_sentences"].add(str(evidence))
-            description = relationship.get("description", "")
-            if description:
-                metadata["descriptions"].add(str(description))
+        for field, single, multiple in (
+            ("source_chunk_ids", "source_chunk_id", "source_chunk_ids"),
+            ("evidence_sentences", "evidence_sentence", "source_texts"),
+        ):
+            values = row.get(multiple) or []
+            if isinstance(values, str):
+                values = [values]
+            metadata[field].update(values)
+            if row.get(single):
+                metadata[field].add(row[single])
+        if row.get("description"):
+            metadata["descriptions"].add(row["description"])
+        # Neo4j property lists cannot hold maps. Encode each citation as a
+        # single string to preserve the source/chunk/offset association.
+        citation = {
+            k: v
+            for k, v in row.items()
+            if k not in ("source", "target", "predicate", "source_texts", "source_chunk_ids")
+        }
+        if "evidence_source" in citation:
+            citation["source"] = citation.pop("evidence_source")
+        if citation:
+            metadata["evidence"].add(json.dumps(citation, sort_keys=True, ensure_ascii=False))
 
     buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
-    for (source, target, predicate, source_label, target_label), metadata in aggregated.items():
-        buckets[(source_label, target_label, predicate)].append(
+    for (source, target, predicate), metadata in aggregated.items():
+        buckets[labels[source], labels[target], predicate].append(
             {
                 "source": source,
                 "target": target,
+                "predicate": predicate,
+                "evidence": sorted(metadata["evidence"]),
                 "evidence_sentences": sorted(metadata["evidence_sentences"]),
                 "source_chunk_ids": sorted(metadata["source_chunk_ids"]),
                 "description": min(metadata["descriptions"], default=""),
@@ -617,9 +488,12 @@ def _upload_relationships_batched(
         input_batch = relationships[offset : offset + BATCH_SIZE_REL]
         buckets = _relationship_buckets(input_batch, id_to_type)
 
-        for (source_label, target_label, predicate), rows in buckets.items():
+        for (source_label, target_label, name), rows in buckets.items():
+            predicate = _safe_rel_type(name)
+            if predicate in _STRUCTURAL_RELATIONSHIPS and name.upper() != predicate:
+                predicate = "REL_" + predicate
             match_clause = _LABEL_QUERIES[(source_label, target_label)]
-            if predicate in _STRUCTURAL_RELATIONSHIPS:
+            if name.upper() in _STRUCTURAL_RELATIONSHIPS:
                 query = f"""
                 UNWIND $rows AS row
                 {match_clause}
@@ -630,8 +504,14 @@ def _upload_relationships_batched(
                 query = f"""
                 UNWIND $rows AS row
                 {match_clause}
-                MERGE (a)-[rel:{predicate}]->(b)
-                SET rel.evidenceSentences = reduce(
+                MERGE (a)-[rel:{predicate} {{predicate: row.predicate}}]->(b)
+                SET rel.evidence = reduce(
+                        citations = coalesce(rel.evidence, []),
+                        citation IN row.evidence |
+                        CASE WHEN citation IN citations
+                            THEN citations ELSE citations + [citation] END
+                    ),
+                    rel.evidenceSentences = reduce(
                         evidence = coalesce(rel.evidenceSentences, []),
                         sentence IN row.evidence_sentences |
                         CASE WHEN sentence IN evidence
@@ -650,7 +530,14 @@ def _upload_relationships_batched(
             session.run(query, rows=rows)
 
 
-def upload_from_output(output_dir: str | Path, clear: bool = False) -> None:
+def upload_from_output(
+    output_dir: str | Path,
+    clear: bool = False,
+    *,
+    uri: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+) -> None:
     """Upload a knowledge graph from a pipeline output directory to Neo4j."""
     output_dir = Path(output_dir)
     json_path = output_dir / "knowledge_graph.json"
@@ -665,160 +552,53 @@ def upload_from_output(output_dir: str | Path, clear: bool = False) -> None:
             f"Run the pipeline with 'json' in export_formats first."
         )
 
-    upload_graph(json_path, clear=clear)
+    upload_graph(json_path, clear=clear, uri=uri, user=user, password=password)
 
 
-def download_graph(output_path: str | Path) -> None:
-    """Download the full knowledge graph from Neo4j and save as knowledge_graph.json.
-
-    Reconstructs the format expected by the evaluation pipeline
-    (kg_generator/evaluate/run_eval.py) from Neo4j. Reads connection details from
-    .env (NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD).
-
-    Use case: generate KG locally → upload to Neo4j → download on Colab for eval.
-    """
-    output_path = Path(output_path)
-    driver = _get_connection()
-
-    with driver.session() as session:
-        # ── Fetch Entity nodes ──
-        entity_result = session.run(
-            "MATCH (n:Entity) "
-            "RETURN n.id AS id, n.type AS type, "
-            "n.description AS description, n.importanceScore AS importanceScore, "
-            "n.confidenceScore AS confidenceScore, n.embedding AS embedding"
-        )
-        entity_nodes = [dict(record) for record in entity_result]
-
-        # ── Fetch Document nodes ──
-        doc_result = session.run(
-            "MATCH (d:Document) "
-            "RETURN d.id AS id, d.name AS name, d.type AS type, "
-            "d.description AS description, d.source AS source, "
-            "d.chunk_count AS chunk_count"
-        )
-        doc_nodes = [dict(record) for record in doc_result]
-
-        # ── Fetch Chunk nodes ──
-        chunk_result = session.run(
-            "MATCH (c:Chunk) "
-            "RETURN c.id AS id, c.source AS source, c.text AS text, "
-            "c.tokenCount AS tokenCount, c.index AS index"
-        )
-        chunk_nodes = [dict(record) for record in chunk_result]
-
-        # ── Fetch relationships ──
-        rel_result = session.run(
+def download_graph(
+    output_path: str | Path,
+    *,
+    uri: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Download a legacy traversal view. Neo4j cannot reconstruct an extraction."""
+    with _session(uri=uri, user=user, password=password) as session:
+        nodes = [
+            dict(row["node"])
+            for row in session.run(
+                "MATCH (n) WHERE n:Document OR n:Chunk OR n:Entity RETURN properties(n) AS node"
+            )
+        ]
+        rows = session.run(
             "MATCH (a)-[r]->(b) "
-            "RETURN a.id AS source, b.id AS target, type(r) AS predicate, "
-            "r.weight AS weight"
+            "RETURN a.id AS source, b.id AS target, coalesce(r.predicate,type(r)) AS predicate, "
+            "r.evidence AS evidence, r.evidenceSentences AS sentences, r.sourceChunkIds AS chunks"
         )
-        relationships = [dict(record) for record in rel_result]
+        triples = []
+        for row in rows:
+            key = (row["source"], row["predicate"], row["target"])
+            for index, value in enumerate(row["evidence"] or ["{}"]):
+                citation = json.loads(value)
+                if "source" in citation:
+                    citation["evidence_source"] = citation.pop("source")
+                if not index:
+                    citation.update(
+                        source_texts=row["sentences"] or [], source_chunk_ids=row["chunks"] or []
+                    )
+                triples.append(dict(citation, subject=key[0], predicate=key[1], object=key[2]))
 
-    driver.close()
-
-    if not entity_nodes and not doc_nodes and not chunk_nodes:
-        raise RuntimeError(
-            "Neo4j database is empty — no nodes found. Upload a graph first: make upload"
-        )
-
-    # ── Reconstruct knowledge_graph.json ──────────────────────
-
-    # Build graph.nodes — one node dict per Neo4j node
-    graph_nodes: list[dict] = []
-
-    for en in entity_nodes:
-        node: dict = {
-            "id": en["id"],
-            "type": en.get("type", "Entity"),
-            "description": en.get("description", ""),
-            "importanceScore": en.get("importanceScore", 0.0),
-            "confidenceScore": en.get("confidenceScore", 1.0),
-        }
-        if en.get("embedding") is not None:
-            node["embedding"] = en["embedding"]
-        graph_nodes.append(node)
-
-    for dn in doc_nodes:
-        graph_nodes.append(
-            {
-                "id": dn["id"],
-                "type": dn.get("type", "Document"),
-                "name": dn.get("name", dn["id"]),
-                "description": dn.get("description", ""),
-                "source": dn.get("source", ""),
-                "chunk_count": dn.get("chunk_count", 0),
-            }
-        )
-
-    for cn in chunk_nodes:
-        graph_nodes.append(
-            {
-                "id": cn["id"],
-                "type": "Chunk",
-                "source": cn.get("source", ""),
-                "text": cn.get("text", ""),
-                "tokenCount": cn.get("tokenCount", 0),
-                "index": cn.get("index", 0),
-            }
-        )
-
-    # Build graph.links — group by (source, target) to collect predicates
-    links_map: dict[tuple[str, str], list[str]] = {}
-    for rel in relationships:
-        key = (rel["source"], rel["target"])
-        if key not in links_map:
-            links_map[key] = []
-        links_map[key].append(rel["predicate"])
-
-    graph_links = [
-        {"source": src, "target": tgt, "predicates": preds}
-        for (src, tgt), preds in links_map.items()
-    ]
-
-    # Build entities list (Entity-type nodes only; used by evaluation code)
-    entities = []
-    for en in entity_nodes:
-        entities.append(
-            {
-                "name": en["id"],
-                "type": en.get("type", "Entity"),
-                "description": en.get("description", ""),
-            }
-        )
-
-    # Build triples list — deduplicate on (subj, pred, obj)
-    seen_triples: set[tuple[str, str, str]] = set()
-    triples: list[list[str]] = []
-    for rel in relationships:
-        key = (rel["source"], rel["predicate"], rel["target"])
-        if key not in seen_triples:
-            seen_triples.add(key)
-            triples.append([rel["source"], rel["predicate"], rel["target"], ""])
-
-    # Assemble final output
+    if not nodes:
+        raise RuntimeError("Neo4j database is empty")
+    graph, _ = _read_graph({"entities": nodes, "triples": triples})
+    links = [dict(attrs, source=a, target=b) for a, b, attrs in graph.edges(data=True)]
     output = {
-        "graph": {
-            "nodes": graph_nodes,
-            "links": graph_links,
-        },
-        "entities": entities,
+        "graph": {"nodes": nodes, "links": links},
+        "entities": nodes,
         "triples": triples,
-        "stats": {
-            "num_nodes": len(graph_nodes),
-            "num_edges": len(graph_links),
-            "num_triples": len(triples),
-        },
+        "stats": {"num_nodes": len(nodes), "num_edges": len(links), "num_triples": len(triples)},
     }
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(output, f, indent=2, ensure_ascii=False)
-
-    logger.info(
-        "Downloaded %d nodes, %d edges, %d triples → %s",
-        len(graph_nodes),
-        len(graph_links),
-        len(triples),
-        output_path,
-    )
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        json.dump(output, handle, indent=2, ensure_ascii=False)

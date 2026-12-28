@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,6 +44,20 @@ class Document:
     doc_id: str = ""
     language: str = "en"
     metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.metadata = deepcopy(self.metadata)
+
+    @property
+    def content_revision(self) -> str:
+        """Hash once per immutable text value, even when a caller reuses this Document."""
+        text = self.content
+        cached = getattr(self, "_revision_cache", None)
+        if cached is None or cached[0] is not text:
+            cached = (text, hashlib.sha256(text.encode("utf-8")).hexdigest())
+            # Derived state stays out of dataclass equality and the serialized schema.
+            self._revision_cache = cached
+        return cached[1]
 
     def __repr__(self) -> str:
         preview = self.content[:60].replace("\n", " ")

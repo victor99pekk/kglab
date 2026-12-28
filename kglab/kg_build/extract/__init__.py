@@ -52,7 +52,7 @@ def with_methods(
         ontology=ontology,
         **(relation_options or {}),
     )
-    all_entities = []
+    all_entities: list[dict[str, Any]] = []
     all_triples = []
     for chunk in chunks:
         entities = entity_extractor.extract(chunk.content)
@@ -76,7 +76,7 @@ def jointly(
 ):
     """Run a method that jointly extracts entities and relations."""
     extractor = create_joint_method(method, ontology=ontology, **(options or {}))
-    all_entities = []
+    all_entities: list[dict[str, Any]] = []
     all_triples = []
     for chunk in chunks:
         entities, triples = extractor.extract(chunk.content, source_chunk_id=chunk.doc_id)

@@ -1,34 +1,22 @@
-"""Experiment configuration — parsed from a YAML file.
-
-Usage:
-    from kglab.benchmark_pipeline.config import ExperimentConfig
-
-    config = ExperimentConfig.from_yaml("experiments/001_baseline/config.yaml")
-"""
+"""Load offline experiment settings for BenchmarkRunner.from_config."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from kglab._shared.stage_config import (
-    BuildConfig,
-    ExtractionConfig,
-    ResolutionConfig,
-)
+from kglab._shared.stage_config import BuildConfig, ExtractionConfig, ResolutionConfig
+from kglab.kg_build.extract.document_relation import DOC_RELATION_METHODS
+from kglab.pipelines import PIPELINE_REGISTRY
 
 
 @dataclass
 class ExperimentConfig:
-    """All parameters needed to run a benchmark experiment.
-
-    Load from a YAML file via ``ExperimentConfig.from_yaml(path)``.
-    The YAML must contain at minimum a ``name`` and ``pipeline.variant``.
-    All other fields have sensible defaults.
-    """
+    """Single-pipeline settings. Python callers can also provide custom runner options."""
 
     name: str
     description: str = ""
@@ -46,187 +34,196 @@ class ExperimentConfig:
     build: BuildConfig = field(default_factory=BuildConfig)
     extra: dict[str, Any] = field(default_factory=dict)
 
-    # ── Introspection ───────────────────────────────────────────
-
     def info(self) -> str:
-        """Return a human-readable summary of this experiment configuration.
-
-        Describes what the experiment tests, which pipeline and dataset
-        it uses, and key hyperparameter choices — useful for quickly
-        understanding an experiment without opening the YAML file.
-
-        Example::
-
-            config = ExperimentConfig.from_yaml("experiments/001_baseline/config.yaml")
-            print(config.info())
-        """
+        """Summarize the request without exposing adapter options or credentials."""
         lines = [
             f"Experiment: {self.name}",
-            "─" * (len(self.name) + 12),
-            "",
             f"Description: {self.description or '(none provided)'}",
-            "",
-            "Pipeline:",
-            f"  Variant:    {self.pipeline_variant}",
-            f"  Extraction: {self.extraction.mode} mode, "
-            f"entity={self.extraction.entity_method}, "
-            f"relation={self.extraction.relation_method}",
-            f"  Resolution: {self.resolution.method} (threshold={self.resolution.threshold})",
-            f"  Build:      {self.build.method}" + (" + GraphML" if self.build.graphml else ""),
-            "",
-            "Input:",
+            f"Variant: {self.pipeline_variant}",
+            f"Input: {self.dataset_name or ', '.join(map(str, self.input_paths))}",
+            f"Output: {self.output_dir}",
         ]
-
-        if self.dataset_name:
-            params_str = ", ".join(f"{k}={v}" for k, v in self.dataset_params.items())
-            lines.append(
-                f"  Dataset:    {self.dataset_name}" + (f" ({params_str})" if params_str else "")
-            )
-        if self.input_paths:
-            lines.append("  Paths:      " + ", ".join(str(p) for p in self.input_paths))
-
-        lines.extend(
-            [
-                "",
-                "Output:",
-                f"  Dir:        {self.output_dir}",
-            ]
-        )
-
         if self.ontology_path:
-            lines.append(f"  Ontology:   {self.ontology_path}")
-
-        lines.extend(
-            [
-                "",
-                "Options:",
-                f"  Neo4j:      upload={self.upload_neo4j}, clear={self.clear_neo4j}",
-                f"  LLM judge:  {self.llm_judge}",
-            ]
-        )
-
+            lines.append(f"Ontology: {self.ontology_path}")
+        if self.extraction and (
+            "extraction" in self.extra or self.extraction != ExtractionConfig()
+        ):
+            lines.append(
+                f"Extraction: {self.extraction.mode}, {self.extraction.entity_method}, "
+                f"{self.extraction.relation_method}"
+            )
+        if self.resolution and (
+            "resolution" in self.extra or self.resolution != ResolutionConfig()
+        ):
+            lines.append(
+                f"Resolution: {self.resolution.method} (threshold={self.resolution.threshold})"
+            )
+        lines.append(f"Build: {self.build.method}" + (" + GraphML" if self.build.graphml else ""))
         return "\n".join(lines)
-
-    # ── Factory ─────────────────────────────────────────────────
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> ExperimentConfig:
-        """Parse an experiment YAML file into a validated config object.
+        """Read one experiment. Resolve file paths relative to its YAML file.
 
-        The YAML structure expected::
+        Supply either local paths or the packaged sample. The file reader checks
+        the documents at execution time. For other sources, fetch them explicitly
+        first and use input.paths. Omit model stages to use the local recipe.
 
-            name: "My Experiment"
-            description: "What this experiment tests"
+        Example::
 
-            pipeline:
-              variant: "baseline"
-              extraction:
-                mode: "composed"
-                entity_method: "spacy"
-                relation_method: "ontology_rules"
-              resolution:
-                method: "string"
-              build:
-                method: "networkx"
-
-            input:
-              paths:
-                - "data/wikipedia/"
-
-            output:
-              dir: "outputs/"          # optional — defaults to <experiment_dir>/outputs/
-
-            ontology: "configs/default_ontology.yaml"   # optional
-
-            neo4j:
-              upload: false
-              clear: false
-
-            evaluation:
-              llm_judge: false
-
+            name: local
+            pipeline: {variant: baseline}
+            input: {dataset: {name: tiny}}
+            output: {dir: outputs}
         """
-        raw = _load_yaml(path)
-
-        name = raw.get("name")
-        if not name:
-            raise ValueError(f"Experiment config missing required 'name' field: {path}")
-
+        path = Path(path).resolve()
+        with path.open(encoding="utf-8") as handle:
+            raw = _mapping(
+                yaml.load(handle, Loader=_ConfigLoader),
+                "experiment",
+                "name",
+                "description",
+                "pipeline",
+                "input",
+                "output",
+                "ontology",
+                "neo4j",
+                "evaluation",
+            )
+        name = _text(raw.get("name"), "name")
         description = raw.get("description", "")
+        if not isinstance(description, str):
+            raise ValueError("description must be a string")
+        for key, flags in (("neo4j", ("upload", "clear")), ("evaluation", ("llm_judge",))):
+            options = _mapping(raw.get(key, {}), key, *flags)
+            if any(value is not False for value in options.values()):
+                raise ValueError(f"{key} flags must be false. Run external services separately")
 
-        pipeline_block = raw.get("pipeline", {})
-        pipeline_variant = pipeline_block.get("variant", "baseline")
+        pipeline = _mapping(
+            raw.get("pipeline", {}), "pipeline", "variant", "extraction", "resolution", "build"
+        )
+        variant = _text(pipeline.get("variant", "baseline"), "pipeline.variant")
+        if variant not in PIPELINE_REGISTRY:
+            raise ValueError(
+                f"Unknown pipeline variant {variant!r}. Choose from {sorted(PIPELINE_REGISTRY)}"
+            )
 
-        input_block = raw.get("input", {})
-        input_paths = [Path(p) for p in input_block.get("paths", [])]
-        if not input_paths:
-            raise ValueError(f"Experiment config missing 'input.paths': {path}")
+        extraction = _extraction(pipeline.get("extraction", {}))
+        resolution = _resolution(pipeline.get("resolution", {}))
+        build = _mapping(pipeline.get("build", {}), "pipeline.build", "method", "graphml")
+        if build.get("method", "networkx") not in ("networkx", "sqlite"):
+            raise ValueError("pipeline.build.method must be networkx or sqlite")
+        if not isinstance(build.get("graphml", False), bool):
+            raise ValueError("pipeline.build.graphml must be a boolean")
 
-        # Optional dataset — auto-download via kglab.data.Data
-        dataset_block = input_block.get("dataset", {})
-        dataset_name = dataset_block.get("name") if dataset_block else None
-        dataset_params = dataset_block.get("params", {}) if dataset_block else {}
+        output = _mapping(raw.get("output", {}), "output", "dir")
+        output_dir = _text(output.get("dir", "results"), "output.dir")
+        ontology = _text(raw["ontology"], "ontology") if "ontology" in raw else None
 
-        output_block = raw.get("output", {})
-        config_dir = Path(path).resolve().parent
-        output_dir_raw = output_block.get("dir")
-        output_dir = Path(output_dir_raw) if output_dir_raw else config_dir / "results"
-
-        ontology_path = None
-        ontology_raw = raw.get("ontology")
-        if ontology_raw:
-            ontology_path = Path(ontology_raw)
-
-        neo4j_block = raw.get("neo4j", {})
-        upload_neo4j = neo4j_block.get("upload", False)
-        clear_neo4j = neo4j_block.get("clear", False)
-
-        eval_block = raw.get("evaluation", {})
-        llm_judge = eval_block.get("llm_judge", False)
-
-        # Parse pipeline block into typed stage configs
-        pipeline_block = raw.get("pipeline", {})
-        extraction = ExtractionConfig.from_dict(pipeline_block.get("extraction"))
-        resolution = ResolutionConfig.from_dict(pipeline_block.get("resolution"))
-        build = BuildConfig.from_dict(pipeline_block.get("build"))
-
-        # Collect any unrecognized top-level keys as extras for pipeline kwargs.
-        known_keys = {
-            "name",
-            "description",
-            "pipeline",
-            "input",
-            "output",
-            "ontology",
-            "neo4j",
-            "evaluation",
+        # The legacy runner treats default-valued stages as omitted. Forward
+        # explicit choices even if they happen to match a dataclass default.
+        explicit = {
+            key: value
+            for key, value in (("extraction", extraction), ("resolution", resolution))
+            if pipeline.get(key)
         }
-        extra = {k: v for k, v in raw.items() if k not in known_keys}
-
         return cls(
             name=name,
             description=description,
-            pipeline_variant=pipeline_variant,
-            input_paths=input_paths,
-            output_dir=output_dir,
-            ontology_path=ontology_path,
-            dataset_name=dataset_name,
-            dataset_params=dataset_params,
-            upload_neo4j=upload_neo4j,
-            clear_neo4j=clear_neo4j,
-            llm_judge=llm_judge,
+            pipeline_variant=variant,
+            input_paths=_inputs(raw.get("input", {}), path.parent),
+            output_dir=(path.parent / output_dir).resolve(),
+            ontology_path=(path.parent / ontology).resolve() if ontology else None,
             extraction=extraction,
             resolution=resolution,
-            build=build,
-            extra=extra,
+            build=BuildConfig.from_dict(build),
+            extra=explicit,
         )
 
 
-def _load_yaml(path: str | Path) -> dict[str, Any]:
-    """Load a YAML file, returning an empty dict if the file is empty or missing."""
-    path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Experiment config not found: {path}")
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-    return data if data is not None else {}
+class _ConfigLoader(yaml.SafeLoader):
+    """Reject duplicate keys instead of silently discarding part of a request."""
+
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep=deep)
+        if len(result) != len(node.value):
+            raise ValueError(f"Duplicate YAML key near line {node.start_mark.line + 1}")
+        return result
+
+
+def _mapping(value: Any, location: str, *known: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{location} must be a mapping")
+    for key in value:
+        if key not in known:
+            raise ValueError(f"Unknown {location} key {key!r}")
+    return value
+
+
+def _text(value: Any, location: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{location} must be a nonempty string")
+    return value
+
+
+def _inputs(value: Any, directory: Path) -> list[Path]:
+    source = _mapping(value, "input", "paths", "dataset")
+    if len(source) != 1:
+        raise ValueError("Specify exactly one of input.paths or input.dataset")
+    if "dataset" in source:
+        dataset = _mapping(source["dataset"], "input.dataset", "name")
+        if dataset.get("name") != "tiny":
+            raise ValueError("input.dataset.name must be tiny. Use input.paths for downloaded data")
+        return [Path(str(files("kglab.data") / "fixtures" / "tiny.json"))]
+    paths = source["paths"]
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("input.paths must be a nonempty list")
+    return [(directory / _text(item, "input.paths entry")).resolve() for item in paths]
+
+
+def _extraction(value: Any) -> ExtractionConfig:
+    data = _mapping(
+        value,
+        "pipeline.extraction",
+        "mode",
+        "entity_method",
+        "relation_method",
+        "entity_options",
+        "relation_options",
+        "document_relation",
+    )
+    options = _mapping(data.get("entity_options", {}), "entity_options", "model_name")
+    if options:
+        _text(options["model_name"], "entity_options.model_name")
+    _mapping(data.get("relation_options", {}), "relation_options")
+    doc = _mapping(data.get("document_relation", {}), "document_relation", "methods", "enabled")
+    if not isinstance(doc.get("enabled", True), bool):
+        raise ValueError("document_relation.enabled must be a boolean")
+    config = ExtractionConfig.from_dict(data)
+    if config.mode != "composed" or config.relation_method != "ontology_rules":
+        raise ValueError(
+            "YAML supports composed ontology_rules extraction. Use Python for remote methods"
+        )
+    if config.entity_method not in ("spacy", "regex"):
+        raise ValueError("entity_method must be spacy or regex")
+    if config.entity_options and config.entity_method != "spacy":
+        raise ValueError("entity_options.model_name requires spacy")
+    for method in config.document_relation.methods:
+        if method not in DOC_RELATION_METHODS or method == "composite":
+            raise ValueError(f"Unknown document relation method {method!r}")
+    return config
+
+
+def _resolution(value: Any) -> ResolutionConfig:
+    data = _mapping(value, "pipeline.resolution", "method", "threshold", "options")
+    options = _mapping(data.get("options", {}), "resolution.options", "model_name")
+    config = ResolutionConfig.from_dict(data)
+    if config.method not in ("string", "embedding"):
+        raise ValueError("resolution.method must be string or embedding")
+    if options:
+        _text(options["model_name"], "resolution.options.model_name")
+        if config.method != "embedding":
+            raise ValueError("resolution.options.model_name requires embedding")
+    if type(config.threshold) not in (int, float) or not 0 <= config.threshold <= 1:
+        raise ValueError("resolution.threshold must be between 0 and 1")
+    return config

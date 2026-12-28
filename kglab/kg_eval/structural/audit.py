@@ -91,7 +91,7 @@ class StructuralAuditor(BaseEvaluator):
     @staticmethod
     def _basic_stats(graph, triples: list[tuple[str, str, str, str]]) -> dict[str, Any]:
         n = graph.number_of_nodes()
-        connected = False
+        connected: bool | None
         try:
             connected = nx.is_weakly_connected(graph) if n > 0 else False
         except Exception:

@@ -1,53 +1,38 @@
-# KG Generator Architecture
-
-This package has two connected workflows.
+# Inside the kglab package
 
 ```text
-Raw documents → curate → curated dataset + audit
-Curated documents → extract → resolve → graph → evaluate/export
+documents -> chunks -> mentions and candidate facts -> entities and facts -> graph
 ```
 
-## Curation workflow
+Start with `from kglab import Pipeline`. The class in `kglab.pipelines.Pipeline` is the base class for older file-based pipelines.
 
-`ingest/` loads files. `dedup/` profiles quality and finds repeated content. `curate/` performs language-aware normalization, layered duplicate decisions, sentence-safe token records, semantic review, deterministic shards, and provenance audits.
+- `Pipeline.extract` applies document transforms, chunks the text and extracts mentions and candidates. `from_extraction` resolves the mentions and assembles a graph. `build` runs both steps.
+- `add` combines the saved extraction with the new batch, resolves the union and preserves reviewed facts. The original graph stays unchanged.
+- `Graph` owns the snapshot. JSON and SQLite keep the full record. NetworkX and GraphML are derived views.
+- `benchmark.compare` passes only the validated documents to each recipe. Labels stay with the scorer. Recipes with the same known preparation key can share an extraction.
 
-## Knowledge Graph workflow
+| Module | Contents |
+|---|---|
+| `data/` | Packaged example, file reader, Wikipedia sampler |
+| `pipelines/local_pipeline.py` | `Pipeline`, the recipe |
+| `pipelines/checkpoint.py` | Extraction, preparation keys, saved extractions |
+| `preprocess/local.py` | The chunkers `sentences` and `whole` |
+| `kg_build/extract/local.py` | The extractor `rules`, and `compose` |
+| `kg_build/resolve/local.py` | The resolver `exact` |
+| `kg_build/build/assemble.py` | Joins an extraction and an entity assignment |
+| `graph.py` | `Graph`, appending and reviewed facts |
+| `kg_export/snapshot.py`, `kg_export/sqlite_store.py` | JSON, GraphML and SQLite |
+| `kg_eval/comparison.py` | Scores against labels, and differences between snapshots |
+| `benchmark_pipeline/paired.py` | `benchmark.compare` |
+| `benchmark_pipeline/imported.py` | Saved results of other systems |
+| `_shared/records.py` | The record types and their checks |
 
-`kg_build/extract/` finds entities and relationships. `kg_build/resolve/`
-merges references to the same entity. `kg_build/build/` creates the KG.
-`kg_eval/` measures its quality, and `kg_export/` writes files for downstream
-tools.
+The rest supports older pipelines and research: `pipelines/baseline.py` and its variants, the other modules of `preprocess/`, `kg_build/` and `kg_export/`, and `finetune/` and `models/`.
 
-Each selectable strategy has one implementation module:
+Three terms are easy to mix up:
 
-```text
-kg_build/
-├── extract/
-│   ├── entity/
-│   │   ├── spacy.py
-│   │   └── regex.py
-│   ├── relation/
-│   │   ├── ontology_rules.py
-│   │   └── structured_llm.py
-│   ├── joint/
-│   │   └── graphgen.py       # GraphGen implementation and its prompts
-│   └── registry.py
-├── resolve/
-│   ├── string.py
-│   ├── embedding.py
-│   └── registry.py
-└── build/
-    ├── networkx.py
-    └── registry.py
-```
+- **Deduplication** removes repeated *documents*, before extraction. The recipe does not do this. It keeps equal texts with different IDs as separate sources.
+- **Resolution** groups *mentions* into entities, after extraction.
+- **Structural links** (`part_of`, `next`, `appears_in`) connect documents, chunks and entities. They are derived from the snapshot and are never facts.
 
-Composed extraction selects one entity method and one relation method. Joint
-methods, such as GraphGen, own both tasks and are selected separately.
-
-## Important distinction
-
-- `dedup/` works on **documents** before extraction.
-- `resolve/` works on **entities** after extraction.
-
-Import implementations from their method packages, or select them through the
-stage registries.
+See the [API reference](../docs/api_reference.md) for signatures and the [examples](../examples/README.md) for complete programs.

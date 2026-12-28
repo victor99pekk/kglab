@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 
 from kglab._shared import Document
 
 logger = logging.getLogger(__name__)
 
-_URL_PATTERN = re.compile(r"https?://[^\s<>\"')\]]+")
+# Parentheses belong to a URL only in pairs, as in ".../wiki/Mercury_(planet)".
+_URL_PATTERN = re.compile(r"https?://(?:[^\s<>\"'()\]]|\([^\s<>\"'()\]]*\)|\()+")
 
 _DEFAULT_URL_FIELDS = ["links", "references", "citations", "outgoing_urls"]
 
@@ -36,10 +38,11 @@ def normalize_links(
             "outgoing_urls"]``.
 
     Returns:
-        The same list of documents, with ``metadata["outgoing_urls"]``
-        set on each.
+        New documents with ``metadata["outgoing_urls"]`` set on each. The
+        input documents and the original spelling of every URL are unchanged.
     """
     fields = url_fields or _DEFAULT_URL_FIELDS
+    normalized: list[Document] = []
 
     for doc in docs:
         urls: set[str] = set()
@@ -56,7 +59,7 @@ def normalize_links(
         if not urls:
             urls = set(_URL_PATTERN.findall(doc.content))
 
-        doc.metadata["outgoing_urls"] = sorted(urls)
+        normalized.append(replace(doc, metadata={**doc.metadata, "outgoing_urls": sorted(urls)}))
 
     logger.info("Normalized links for %d documents", len(docs))
-    return docs
+    return normalized

@@ -35,6 +35,6 @@ class GraphDBUploader(ABC):
 
         Args:
             json_path: Path to a ``knowledge_graph.json`` file.
-            clear: If True, wipe the database before uploading.
+            clear: Legacy reset option. Neo4j requires a separate clear_database() call.
         """
         ...

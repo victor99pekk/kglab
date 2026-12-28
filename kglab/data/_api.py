@@ -5,18 +5,26 @@
     from kglab.data import Data, RandomSampler
 
     Data.list()
-    Data.download("wikipedia", path="data/wikipedia/", sampler=RandomSampler(count=100))
+    Data.download("wikipedia", path="data/wikipedia.jsonl", sampler=RandomSampler(count=100))
 """
 
 from __future__ import annotations
 
-import json
 import logging
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
+
+from kglab.data._snapshot import SnapshotError, iter_rows, require_jsonl_path
 
 logger = logging.getLogger(__name__)
+
+
+class DatasetEntry(TypedDict):
+    description: str
+    download: str
+    enrich: str | None
 
 
 class Data:
@@ -71,38 +79,55 @@ class Data:
         name: str,
         path: str | Path | None = None,
         force: bool = False,
+        enrich: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Download a supported dataset and always run its enrichment step.
+        """Download a supported dataset to one JSONL file.
 
-        By default, skips download if the target path already exists and is
-        non-empty.  Set ``force=True`` to always re-download.  When the
-        dataset supports enrichment (e.g., Wikipedia hyperlinks), it is run
-        after every call — enrichment itself is cached and skips records that
-        already contain the enrichment fields.
+        By default, skips download if the target already has records.  Every
+        row must be valid JSON; a damaged file is rejected.  The cache does not
+        record which arguments produced the file.  Set ``force=True`` to
+        always re-download.
+
+        Live enrichment (e.g., Wikipedia hyperlinks) sends one or more
+        requests per record, so it only runs with ``enrich=True``.
 
         Args:
             name: Dataset short name (e.g., ``"wikipedia"``).
-            path: Output path for the downloaded JSONL file.  Defaults to
+            path: One output ``.jsonl`` file, not a directory.  Defaults to
                 ``data/{name}.jsonl``.
             force: If ``True``, re-download even if the file already has data.
+            enrich: If ``True``, run the dataset's live enrichment step on
+                records that do not have its fields yet.
             **kwargs: Passed to the dataset-specific download function
                       (e.g., ``sampler=RandomSampler(count=100)`` for
-                      ``"wikipedia"``).  ``language`` and ``delay`` are also
-                      forwarded to the enrichment step when supported.
+                      ``"wikipedia"``).  With ``enrich=True``, ``language``
+                      is also forwarded to the enrichment step and ``delay``
+                      is used only there.
 
         Returns:
             Dict with ``dataset``, ``path``, ``cached`` (``True`` if skipped),
-            and ``downloaded`` (record count, if not cached).  Enrichment
-            still runs whenever the dataset supports it, but its count is
-            not included in the returned dict.
+            and ``downloaded`` (record count, 0 if cached).  With
+            ``enrich=True`` it also has ``enriched``, the number of records
+            enriched by this call.
 
         Raises:
-            ValueError: If the dataset name is unknown.
+            ValueError: If the dataset name is unknown, ``path`` is not one
+                ``.jsonl`` file, the existing file is damaged, or ``enrich``
+                is set for a dataset without an enrichment step.
         """
 
         entry = _resolve(name)
-        target = Path(path) if path is not None else Path("data") / f"{name}.jsonl"
+        enrich_path = entry["enrich"]
+        if enrich and not enrich_path:
+            raise ValueError(f"Dataset '{name}' does not support enrichment.")
+        target = require_jsonl_path(path if path is not None else Path("data") / f"{name}.jsonl")
+        enrich_kwargs: dict[str, Any] = {}
+        if enrich:
+            if "language" in kwargs:
+                enrich_kwargs["language"] = kwargs["language"]
+            if "delay" in kwargs:
+                enrich_kwargs["delay"] = kwargs.pop("delay")
         result: dict[str, Any] = {"dataset": name, "path": str(target)}
 
         # Cache check: skip if file already has data (unless forced)
@@ -118,15 +143,9 @@ class Data:
             result["downloaded"] = count
             result["cached"] = False
 
-        # Enrichment always runs when the dataset supports it (cached internally).
-        if entry.get("enrich"):
-            enrich_fn = _import_fn(entry["enrich"])
-            # Only pass kwargs that the enrich function accepts
-            enrich_kwargs: dict[str, Any] = {}
-            for key in ("language", "delay"):
-                if key in kwargs:
-                    enrich_kwargs[key] = kwargs[key]
-            enrich_fn(input_path=target, force=force, **enrich_kwargs)
+        if enrich and enrich_path:
+            enrich_fn = _import_fn(enrich_path)
+            result["enriched"] = enrich_fn(input_path=target, force=force, **enrich_kwargs)
 
         return result
 
@@ -159,13 +178,14 @@ class Data:
         """
 
         entry = _resolve(name)
-        if not entry.get("enrich"):
+        enrich_path = entry["enrich"]
+        if not enrich_path:
             raise ValueError(f"Dataset '{name}' does not support enrichment.")
-        enrich_fn = _import_fn(entry["enrich"])
+        enrich_fn = _import_fn(enrich_path)
         return enrich_fn(input_path=input_path, output_path=output_path, force=force, **kwargs)
 
 
-def _resolve(name: str) -> dict[str, Any]:
+def _resolve(name: str) -> DatasetEntry:
     """Look up a dataset in the registry."""
     from kglab.data import DATASET_REGISTRY
 
@@ -176,25 +196,21 @@ def _resolve(name: str) -> dict[str, Any]:
         raise ValueError(f"Unknown dataset '{name}'. Available: {available}") from None
 
 
-def _import_fn(import_path: str) -> Any:
+def _import_fn(import_path: str) -> Callable[..., int]:
     """Lazy-import a function from a ``"module.path:function_name"`` string."""
     module_name, function_name = import_path.split(":", maxsplit=1)
     module = import_module(module_name)
-    return getattr(module, function_name)
+    fn: Callable[..., int] = getattr(module, function_name)
+    if not callable(fn):
+        raise TypeError(f"Dataset entry {import_path} must be callable")
+    return fn
 
 
 def _file_has_records(path: Path) -> bool:
-    """Return ``True`` if *path* exists and contains at least one valid JSONL record."""
+    """Return whether *path* has records, after checking that every row is valid."""
     if not path.exists():
         return False
     try:
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                json.loads(line)  # validate at least one line is parseable JSON
-                return True
-        return False
-    except (json.JSONDecodeError, OSError):
-        return False
+        return sum(1 for _ in iter_rows(path)) > 0
+    except SnapshotError as exc:
+        raise SnapshotError(f"{exc}. Pass force=True to download it again.") from exc

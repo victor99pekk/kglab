@@ -57,5 +57,4 @@ def model_config_keys(variant: str) -> list[str]:
     import inspect
 
     model_cls = get_model(variant)
-    params = inspect.signature(model_cls.__init__).parameters
-    return [p for p in params if p != "self"]
+    return list(inspect.signature(model_cls).parameters)

@@ -86,7 +86,7 @@ def test_english_cleaner_normalizes_unicode_and_mojibake():
 
 
 def test_data_download_defaults_path_to_data_dir(monkeypatch):
-    """Data.download() with no path= writes to data/{name}.jsonl and enriches."""
+    """Data.download() with no path= writes to data/{name}.jsonl, enriching on request."""
     from kglab.data import _api
 
     seen: dict = {}
@@ -105,16 +105,16 @@ def test_data_download_defaults_path_to_data_dir(monkeypatch):
 
     monkeypatch.setattr(_api, "_import_fn", fake_import_fn)
 
-    result = _api.Data.download("wikipedia", count=5, language="vi")
+    result = _api.Data.download("wikipedia", count=5, language="vi", enrich=True)
     assert result["path"] == "data/wikipedia.jsonl"
     assert seen["path"] == Path("data/wikipedia.jsonl")
-    # Enrichment always runs after download — no enrich=True needed.
+    # Live enrichment is opt-in and uses the same path and language.
     assert len(enrich_calls) == 1
     assert enrich_calls[0]["input_path"] == Path("data/wikipedia.jsonl")
     assert enrich_calls[0]["language"] == "vi"
 
     # An explicit path is still honored.
-    result = _api.Data.download("wikipedia", path="data/en/articles.jsonl")
+    result = _api.Data.download("wikipedia", path="data/en/articles.jsonl", enrich=True)
     assert result["path"] == "data/en/articles.jsonl"
     assert enrich_calls[1]["input_path"] == Path("data/en/articles.jsonl")
 

@@ -7,11 +7,12 @@ mappings for training a GNN classifier.
 
 from __future__ import annotations
 
-import json
 import random
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from ml.training_utils import load_graph_entities
 
 
 class NodeClassificationDataset:
@@ -46,7 +47,7 @@ class NodeClassificationDataset:
 
         Returns self for method chaining.
         """
-        entities = self._load_entities()
+        entities = load_graph_entities(self.kg_path)
         self.nodes = self._filter_and_label(entities)
         return self
 
@@ -92,18 +93,6 @@ class NodeClassificationDataset:
         return train, val, test
 
     # ── Internal ────────────────────────────────────────────────
-
-    def _load_entities(self) -> list[dict[str, Any]]:
-        """Load entity nodes from the KG JSON file."""
-        with open(self.kg_path, encoding="utf-8") as f:
-            kg = json.load(f)
-
-        if "entities" in kg:
-            return kg["entities"]
-        if "graph" in kg:
-            nodes = kg["graph"].get("nodes", [])
-            return [n for n in nodes if n.get("type") not in ("Chunk", "Document")]
-        return []
 
     def _filter_and_label(self, entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Filter entities by type frequency and assign integer labels.

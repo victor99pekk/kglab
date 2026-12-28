@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ class BenchmarkResult:
     """
 
     experiment_name: str
-    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     pipeline_variant: str = ""
     input_paths: list[str] = field(default_factory=list)
     output_dir: str = ""
@@ -87,7 +87,7 @@ class StageResult:
     dataset: Path | None = None
     """Gold dataset the stage was scored against, if known."""
 
-    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     """UTC ISO timestamp of when the stage ran."""
 
     @property

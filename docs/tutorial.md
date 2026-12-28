@@ -1,364 +1,220 @@
-# KGLab Tutorial
+# Tutorial
 
-A step-by-step walkthrough of building, evaluating, and exporting a knowledge
-graph with KGLab.
+This tutorial builds a small graph, extends it, replaces one step and measures the change. It needs only the core install from the [README](../README.md#install), and no network, model or credentials.
 
----
+Start Python in an empty folder and run the blocks in order. They write a few files there. KGLab does not replace an existing file unless you pass `overwrite=True`, so use a new folder to run the tutorial again.
 
-## 1. Prepare your input data
-
-KGLab expects **JSONL** input — one JSON object per line, with `id` and
-`text` fields (see `docs/input_data_format.md` for the full spec).
-
-```jsonl
-{"id": "einstein", "text": "Albert Einstein was a German-born theoretical physicist...", "title": "Albert Einstein", "url": "https://en.wikipedia.org/wiki/Albert_Einstein"}
-{"id": "newton", "text": "Sir Isaac Newton was an English mathematician...", "title": "Isaac Newton", "url": "https://en.wikipedia.org/wiki/Isaac_Newton"}
-```
-
-Place your `.jsonl` files in a directory (e.g. `data/my_articles/`).
-
----
-
-## 2. Run a baseline pipeline
-
-The simplest way to build a KG is with the `Baseline` pipeline:
+## 1. Load documents
 
 ```python
-from kglab.pipelines import Baseline
+from kglab import Pipeline, datasets
 
-pipe = Baseline(
-    input_paths=["data/my_articles/"],
-    output_dir="output/baseline/",
-)
-pipe.execute()
+sample = datasets.tiny()
+for document in sample.documents:
+    print(document.doc_id, document.content)
 ```
 
-This runs the full pipeline: **preprocess → build KG → evaluate → export**.
-When it finishes you'll find these files in `output/baseline/`:
+```text
+A Alice works at Acme.
+B Bob works at Acme.
+```
 
-| File | Description |
-|---|---|
-| `knowledge_graph.json` | Full KG with nodes, edges, entities, triples |
-| `metrics.json` | Quality evaluation scores |
-| `knowledge_graph.graphml` | (optional) GraphML for Gephi/Cytoscape |
+This packaged dataset also has labels, which you use in step 6. For your own data, use `datasets.from_paths(["posts.jsonl"])` or a generator. See [Input data](input_data_format.md).
 
----
+## 2. Build a graph
 
-## 3. Configure extraction
+A `Pipeline` is a recipe with four replaceable parts:
 
-The `Baseline` pipeline accepts typed configuration objects for each stage:
+| Part | Input and output | Default in `Pipeline.local()` |
+|---|---|---|
+| `transforms` | A document, returned with changed metadata or language | None |
+| `chunker` | A document to chunks | `sentences`, for English |
+| `extractor` | A document and a chunk to mentions and candidate facts | `rules`, for two English sentence shapes |
+| `resolver` | All mentions to one entity ID for each | `exact`, by type and normalized name |
 
 ```python
-from kglab.pipelines import Baseline
-from kglab._shared.stage_config import ExtractionConfig, ResolutionConfig
+recipe = Pipeline.local()
+graph = recipe.build(sample.documents)
 
-pipe = Baseline(
-    input_paths=["data/my_articles/"],
-    output_dir="output/llm_pipeline/",
-    extraction=ExtractionConfig(
-        mode="composed",
-        entity_method="spacy",
-        relation_method="structured_llm",
-    ),
-    resolution=ResolutionConfig(
-        method="embedding",
-        threshold=0.85,
-    ),
-)
-pipe.execute()
+names = {entity.id: entity.name for entity in graph.entities}
+for fact in sorted(graph.facts, key=lambda fact: names[fact.subject]):
+    print(names[fact.subject], fact.predicate, names[fact.object])
 ```
 
-**Available extraction modes** (set via `ExtractionConfig.mode`):
+```text
+Alice works_at Acme
+Bob works_at Acme
+```
 
-| Mode | Description |
-|---|---|
-| `"composed"` | Separate entity + relation extractors (e.g. spaCy + ontology rules) |
-| `"joint"` | Single method that extracts both (e.g. GraphGen LLM) |
+Both facts point to one entity, Acme. The default extractor accepts only whole sentences of the form "PERSON works at ORG" and "PERSON founded ORG". It skips all others.
 
-**Available entity methods**: `spacy`, `simple`
-
-**Available relation methods**: `ontology_rules`, `structured_llm`
-
-**Available joint methods**: `graphgen`
-
-**Available resolution methods**: `string` (fast, no deps), `embedding` (semantic, needs `sentence-transformers`)
-
-**Available graph backends** (set via `BuildConfig.method`):
-
-| Method | Description |
-|---|---|
-| `"networkx"` | In-memory graph (default, fast but RAM-bound) |
-| `"sqlite"` | File-backed graph (`.db` file, disk-resident, handles large KGs) |
+## 3. Trace a fact to its source
 
 ```python
-from kglab._shared.stage_config import BuildConfig
-
-# For large graphs — avoids OOM by writing to disk
-pipe = Baseline(
-    input_paths=["data/"],
-    output_dir="output/",
-    build=BuildConfig(method="sqlite"),
-)
-pipe.execute()
+texts = {document.doc_id: document.content for document in sample.documents}
+for fact in sorted(graph.facts, key=lambda fact: names[fact.subject]):
+    for evidence in fact.evidence:
+        passage = texts[evidence.source][evidence.start : evidence.end]
+        print(f"{names[fact.subject]}: {evidence.source}[{evidence.start}:{evidence.end}] {passage}")
 ```
 
----
+```text
+Alice: A[0:20] Alice works at Acme.
+Bob: B[0:18] Bob works at Acme.
+```
 
-## 4. Evaluate KG quality
+Offsets count characters in the original text. A citation shows where a fact came from. It does not prove that the passage supports it.
 
-You can run evaluation independently of a full pipeline:
+For graph algorithms, `graph.to_networkx()` returns a new NetworkX graph. It has a node for every document, chunk and entity:
 
 ```python
-from kglab.kg_eval import metrics, structural
-from kglab.kg_eval.metrics import AccuracyEvaluator
-import json
-
-# Load a previously built KG
-with open("output/baseline/knowledge_graph.json") as f:
-    kg = json.load(f)
-
-# Basic metrics (no LLM needed)
-report = metrics.evaluate(kg["graph"], kg["entities"], kg["triples"])
-print(f"Overall score: {report['overall_score']:.2f}")
-
-# Structural audit (check ontology compliance)
-audit = structural.run(
-    kg["graph"], kg["entities"], kg["triples"],
-    ontology_path="configs/default_ontology.yaml",
-)
-
-# Accuracy evaluation (requires LLM)
-def my_llm(prompt: str) -> str:
-    # Replace with your LLM call — any (str) -> str callable works
-    import openai
-    return openai.chat.completions.create(
-        model="gpt-4o", messages=[{"role": "user", "content": prompt}]
-    ).choices[0].message.content
-
-accuracy_eval = AccuracyEvaluator(llm_client=my_llm)
-accuracy_report = accuracy_eval.evaluate(kg["graph"], kg["entities"], kg["triples"])
+view = graph.to_networkx()
+print(view.number_of_nodes(), "nodes")
 ```
 
----
+```text
+7 nodes
+```
 
-## 5. Export to other formats
+The links `part_of`, `next` and `appears_in` connect these nodes. They describe structure and are not counted as facts.
 
-Export a KG to various formats programmatically:
+## 4. Save the graph and add documents
 
 ```python
-from kglab.kg_export import GraphExporter
-from pathlib import Path
+from kglab import Graph, SQLiteStore
 
-exporter = GraphExporter()
-paths = exporter.export(
-    graph=kg["graph"],
-    entities=kg["entities"],
-    triples=kg["triples"],
-    output_dir=Path("output/exports/"),
-    formats=["json", "graphml", "neo4j_csv", "rdf", "cytoscape"],
-)
-for p in paths:
-    print(f"  → {p}")
+graph.save("base.json")
+
+expanded = recipe.add(Graph.load("base.json"), documents=sample.more_documents)
+expanded.save(SQLiteStore("expanded.db"))
+restored = Graph.load(SQLiteStore("expanded.db"))
+print(len(restored.facts), "facts,", restored.snapshot == expanded.snapshot)
+
+restored.export("graph.graphml")
 ```
 
-Or use the convenience function API:
+```text
+2 facts, True
+```
+
+The new batch has the sentences "Alice never worked at Beta." and "Alice works at Acme.". The first adds no fact. The second adds another citation to a known fact.
+
+JSON and SQLite hold the complete graph. GraphML is for viewing in other tools and cannot be loaded back.
+
+`add` returns a new graph and leaves the old one unchanged. Adding the same document again changes nothing. A changed text under a known ID is an error. `add` also requires the same preparation steps as the saved graph.
+
+## 5. Replace one step
+
+A step is a plain function. This resolver never merges two mentions:
 
 ```python
-from kglab.kg_export import exporter
+def separate_mentions(mentions):
+    return {mention.id: f"entity:{mention.id}" for mention in mentions}
 
-exporter.to_json(kg["graph"], kg["entities"], kg["triples"], "output/kg.json")
-exporter.to_graphml(kg["graph"], "output/kg.graphml")
-exporter.to_neo4j("output/kg.json", clear=False)  # needs NEO4J_URI env vars
+
+trial = recipe.replace(resolver=separate_mentions)
+print(len(trial.build(sample.documents).entities), "entities")
 ```
 
----
+```text
+4 entities
+```
 
-## 6. Upload to a graph database
+`replace` returns a new recipe and does not change the first one. For a custom extractor, see [example 04](../examples/04_custom_extractor.py).
 
-After building a KG, upload it to a graph database. Neo4j is currently the only
-supported backend:
+For text that is not English, replace both language-dependent parts:
+
+<!-- not run: my_extractor is your own function -->
+```python
+from kglab.preprocess.local import whole
+
+other_language = recipe.replace(chunker=whole, extractor=my_extractor)
+```
+
+## 6. Compare with labels
 
 ```python
-pipe = Baseline(input_paths=["data/"], output_dir="output/")
-pipe.execute()
-pipe.upload_to_graph_db(backend="neo4j", clear=True)
+from kglab import benchmark
 
-# Or pass explicit credentials
-pipe.upload_to_graph_db(
-    backend="neo4j",
-    clear=True,
-    uri="bolt://localhost:7687",
-    user="neo4j",
-    password="your-password",
-)
+report = benchmark.compare({"base": recipe, "trial": trial}, dataset=sample)
+for name, result in report.results.items():
+    facts = result["metrics"]["facts"]
+    print(name, facts["precision"], facts["recall"], facts["f1"])
+for change in report.differences(limit=5):
+    print(change["kind"], "|", change["summary"])
+report.save("comparison.json")
 ```
 
-Requires `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD` environment variables
-(or pass them explicitly).
+```text
+base 1.0 1.0 1.0
+trial 0.5 0.5 0.5
+split | 'Acme' became 2 entities: 'Acme' (A[15:19]), 'Acme' (B[13:17])
+endpoints_changed | Bob works_at Acme became Bob works_at Acme (B[0:18])
+```
 
-To add support for another graph database (e.g. ArangoDB, Neptune), subclass
-`GraphDBUploader` and register it:
+The labels say that both people work at the same company. The trial has two companies, so one of its two facts is wrong and one labeled fact is missing.
+
+Keep these limits in mind:
+
+- Two documents show how scoring works. They cannot tell you which method is better in general.
+- Labels are treated as complete. A correct fact that is not labeled counts as an error.
+- `seconds` is one measurement. A pipeline that reused an extraction did less work, so do not compare its time with a full build.
+
+## 7. Compare without labels
+
+Any iterable of documents works as a dataset. Without labels you get counts and differences, and no score:
 
 ```python
-from kglab.kg_export.graph_db import GraphDBUploader, BACKENDS
-
-class ArangoUploader(GraphDBUploader):
-    def __init__(self, host="localhost", port=8529, **kwargs):
-        self.host = host
-        self.port = port
-
-    def upload(self, json_path, clear=False):
-        ...
-
-BACKENDS["arangodb"] = ArangoUploader
+unlabeled = benchmark.compare({"base": recipe, "trial": trial}, dataset=sample.documents)
+facts = unlabeled.results["trial"]["metrics"]["facts"]
+print(facts["status"], facts["f1"])
+print(unlabeled.results["trial"]["differences"]["total"], "differences to review")
 ```
 
----
+```text
+no_labels None
+2 differences to review
+```
 
-## 7. Generate training data
+This is what you get for a Wikipedia sample. Read the differences and their passages, or label a small set of documents yourself.
 
-Turn your KG into QA training pairs for LLM fine-tuning:
+## 8. Reuse an expensive extraction
+
+If your extractor calls a model, save its result and try resolvers on the saved copy:
 
 ```python
-chunks = pipe.preprocess()
-kg = pipe.build_kg(chunks)
-pipe.generate_training_data(kg, chunks)
-# → output/training_data/kg_grounded_train.json
-# → output/training_data/kg_grounded_test.json
+from kglab import load_extraction, save_extraction
+
+save_extraction(recipe.extract(sample.documents), "extraction.json")
+frozen = load_extraction("extraction.json")
+print(len(trial.from_extraction(frozen).entities), "entities")
 ```
 
----
+```text
+4 entities
+```
 
-## 8. Create a custom pipeline
+`compare` shares an extraction by itself if two recipes prepare the text in the same way. A custom extractor must declare a `cache_key` for this and for `add`. The key must cover everything that can change the output, such as the model revision, the prompt and the seed. KGLab trusts it. See [example 05](../examples/05_reuse_extraction.py).
 
-Subclass `Pipeline` and override any stage. Here's a minimal example that
-uses a custom entity extractor:
+## 9. Add a reviewed fact
 
 ```python
-from kglab.pipelines._base import Pipeline
-from kglab._shared import Document
-from kglab.preprocess import chunk, clean, dedup, load, quality
-from kglab.kg_build import build_kg_into, extract, resolve
-from kglab.kg_build.build import NetworkXGraphWriter
-from kglab._shared.config import Ontology
-from pathlib import Path
+from kglab import Evidence, Fact
 
-class MyPipeline(Pipeline):
-    def preprocess(self) -> list[Document]:
-        docs = load.from_paths(self.input_paths)
-        docs = clean.normalize(docs)
-        docs = quality.filter(docs, min_chars=50)
-        docs = dedup.remove_duplicates(docs, method="minhash", threshold=0.85)
-        chunks = chunk.by_sentence(docs, target_tokens=450)
-        return chunks
-
-    def build_kg(self, chunks: list[Document]) -> dict:
-        ontology = Ontology.from_yaml(Path("configs/default_ontology.yaml"))
-
-        # Use composed extraction with spaCy entities and ontology rules
-        entities, triples = extract.with_methods(
-            chunks, ontology,
-            entity_method="spacy",
-            relation_method="ontology_rules",
-        )
-
-        # Resolve duplicates by string matching
-        resolved = resolve.by_string(entities, threshold=0.85)
-
-        # Build the graph (storage-agnostic — swap the writer to change backend)
-        writer = NetworkXGraphWriter(ontology=ontology)
-        build_kg_into(writer, chunks, resolved, triples)
-        graph = writer.graph
-
-        return {"graph": graph, "entities": resolved, "triples": triples}
+ids = {entity.name: entity.id for entity in graph.entities}
+mentors = Fact(ids["Alice"], "mentors", ids["Bob"], (Evidence("review:2026-12-01"),))
+reviewed = graph.add_facts([mentors])
+print(len(graph.facts), len(reviewed.facts))
 ```
 
-Register it so the benchmark runner can discover it:
-
-```python
-# In your own code, after defining MyPipeline:
-from kglab.pipelines import PIPELINE_REGISTRY
-PIPELINE_REGISTRY["my_pipeline"] = MyPipeline
+```text
+2 3
 ```
 
----
+A manual fact names its source instead of a passage. It is kept when you add documents later.
 
-## 9. Run benchmark experiments
+## Next steps
 
-Use `BenchmarkRunner` to run experiments and compare pipelines. You can use it
-directly (no YAML required) or with a YAML config for reproducibility.
-
-### Direct API (simplest)
-
-```python
-from kglab.benchmark_pipeline import BenchmarkRunner
-from kglab.pipelines import Baseline
-
-runner = BenchmarkRunner(
-    pipeline=Baseline,
-    input_paths=["data/wikipedia/"],
-    output_dir="output/my_experiment/",
-)
-result = runner.run()
-
-print(f"Overall score: {result.overall_score:.2f}")
-print(f"Num entities:  {result.num_entities}")
-print(f"Num triples:   {result.num_triples}")
-```
-
-### Compare pipelines with a benchmark test
-
-Every benchmark test accepts multiple pipelines and scores them side by side:
-
-```python
-from kglab.benchmark_pipeline import Benchmark
-from kglab.pipelines import Baseline
-
-result = Benchmark.Dedup().run(  # scores the gold bundled with the library
-    pipelines={"baseline": Baseline(), "my_pipeline": MyCustomPipeline()},
-)
-print(result)                  # aligned per-pipeline table
-print(result.best_pipeline())  # pipeline with the best score
-```
-
-### YAML config (for version-controlled experiments)
-
-```python
-from kglab.benchmark_pipeline import BenchmarkRunner, ExperimentConfig
-
-config = ExperimentConfig.from_yaml("experiments/kg/001_baseline/config.yaml")
-runner = BenchmarkRunner.from_config(config)
-result = runner.run()
-```
-
-See `experiments/kg/_template/` for an example experiment config.
-
----
-
-## 10. Use pre-processing functions directly
-
-Every stage is callable independently — you don't need a full pipeline:
-
-```python
-from kglab.preprocess import load, clean, chunk, quality, dedup
-
-docs = load.from_paths(["data/my_articles/"])
-docs = clean.normalize(docs)
-docs = quality.filter(docs, min_chars=50, min_words=10)
-docs = dedup.remove_duplicates(docs, method="minhash", threshold=0.85)
-chunks = chunk.by_sentence(docs, target_tokens=450, overlap_tokens=60)
-
-print(f"{len(docs)} documents → {len(chunks)} chunks")
-```
-
-Available chunkers: `chunk.by_sentence()`, `chunk.by_fixed()`, `chunk.by_semantic()`
-
-Available dedup methods: `"minhash"`, `"exact"`, `"semantic"`
-
----
-
-## Next Steps
-
-- Read the **API Reference** (`docs/api_reference.md`) for every public class and function.
-- Read the **Contributing Guide** (`CONTRIBUTING.md`) to learn how to add custom extractors, resolvers, and builders.
-- Check the **example scripts** in `examples/` for more patterns.
+- Run the [examples](../examples/README.md) and change one of them.
+- Read the [usage guide](usage.md) for commands, storage and older code.
+- Look up a function in the [API reference](api_reference.md).

@@ -157,19 +157,20 @@ def _bio_to_entities(text: str, tokens: list[str], labels: list[str]) -> dict[st
     current: dict[str, Any] | None = None
     char_pos = 0
     for token, label in zip(tokens, labels, strict=False):
-        token_start = text.index(token, char_pos) if token in text[char_pos:] else char_pos
+        token_start = text.find(token, char_pos)
+        if token_start == -1:
+            token_start = char_pos
         char_pos = token_start + len(token)
         tag = label[2:] if len(label) > 2 and label[1] == "-" else ""
         is_begin = label.startswith("B-") or (
             label.startswith("I-") and (current is None or current["type"] != tag)
         )
-        is_inside = label.startswith("I-") and current is not None and current["type"] == tag
 
         if is_begin:
             if current:
                 entities.append(current)
             current = {"name": token, "type": tag, "start": token_start, "end": char_pos}
-        elif is_inside:
+        elif label.startswith("I-") and current is not None:
             current["name"] += " " + token
             current["end"] = char_pos
         else:

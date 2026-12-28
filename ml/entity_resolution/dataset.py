@@ -9,11 +9,12 @@ Strategy:
 
 from __future__ import annotations
 
-import json
 import random
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+from ml.training_utils import load_graph_entities
 
 
 class EntityPairDataset:
@@ -49,7 +50,7 @@ class EntityPairDataset:
 
         Returns self for method chaining.
         """
-        entities = self._load_entities()
+        entities = load_graph_entities(self.kg_path)
         self.entity_groups = self._group_entities(entities)
         self.pairs = self._generate_pairs()
         return self
@@ -76,19 +77,6 @@ class EntityPairDataset:
         return shuffled[:train_end], shuffled[train_end:val_end], shuffled[val_end:]
 
     # ── Internal ────────────────────────────────────────────────
-
-    def _load_entities(self) -> list[dict[str, Any]]:
-        """Load entity nodes from the KG JSON file."""
-        with open(self.kg_path, encoding="utf-8") as f:
-            kg = json.load(f)
-
-        # Support both node-link and flat entity list formats
-        if "entities" in kg:
-            return kg["entities"]
-        if "graph" in kg:
-            nodes = kg["graph"].get("nodes", [])
-            return [n for n in nodes if n.get("type") not in ("Chunk", "Document")]
-        return []
 
     @staticmethod
     def _group_entities(

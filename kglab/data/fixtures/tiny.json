@@ -1,0 +1,10 @@
+{
+  "documents": [
+    {"id": "A", "text": "Alice works at Acme.", "source": "kglab:tiny/A", "language": "en"},
+    {"id": "B", "text": "Bob works at Acme.", "source": "kglab:tiny/B", "language": "en"}
+  ],
+  "more_documents": [
+    {"id": "C", "text": "Alice never worked at Beta.", "source": "kglab:tiny/C", "language": "en"},
+    {"id": "D", "text": "Alice works at Acme.", "source": "kglab:tiny/D", "language": "en"}
+  ]
+}

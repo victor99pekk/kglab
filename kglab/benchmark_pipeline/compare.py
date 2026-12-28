@@ -1,8 +1,8 @@
-"""Multi-variant comparison — run pipelines in a parameter matrix.
+"""Run registered pipelines on the same files, optionally with several resolvers.
 
 Usage::
 
-    from kglab.benchmark_pipeline.compare import compare_variants, compare_matrix
+    from kglab.benchmark_pipeline import compare_matrix, compare_variants
 
     # Pairwise
     results = compare_variants(
@@ -18,18 +18,33 @@ Usage::
         input_paths=["data/wikipedia/"],
         output_dir="output/matrix/",
     )
+
+``comparison_summary.json`` lists entity and triple counts. It has no score, because the
+``overall_score`` in each ``metrics.json`` describes the shape of a graph and not whether
+its facts are correct.
+
+To measure correctness, use :func:`kglab.benchmark_pipeline.paired.compare` with labels.
+This module can be called as that function, so ``benchmark_pipeline.compare(...)`` works
+although a function and a submodule share the name.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+import sys
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
+from kglab._shared.records import Dataset
 from kglab._shared.stage_config import (
     ResolutionConfig,
 )
+from kglab._shared.types import Document
+from kglab.benchmark_pipeline.paired import ComparisonReport
+from kglab.benchmark_pipeline.paired import compare as _compare
 from kglab.benchmark_pipeline.report import BenchmarkResult
 from kglab.benchmark_pipeline.runner import BenchmarkRunner
 from kglab.pipelines import PIPELINE_REGISTRY
@@ -59,25 +74,9 @@ def compare_variants(
             input_paths=["data/wikipedia/"],
         )
         for name, r in results.items():
-            print(f"{name}: score={r.overall_score:.2f}, entities={r.num_entities}")
+            print(f"{name}: entities={r.num_entities}, triples={r.num_triples}")
     """
-    root = Path(output_dir)
-    results: dict[str, BenchmarkResult] = {}
-
-    for variant in variants:
-        pipeline_cls = PIPELINE_REGISTRY[variant]
-        variant_dir = root / variant
-        runner = BenchmarkRunner(
-            pipeline=pipeline_cls,
-            input_paths=list(input_paths),
-            output_dir=variant_dir,
-            **pipeline_kwargs,
-        )
-        result = runner.run()
-        results[variant] = result
-
-    _write_comparison_summary(results, root)
-    return results
+    return compare_matrix(variants, input_paths, output_dir, **pipeline_kwargs)
 
 
 def compare_matrix(
@@ -113,6 +112,8 @@ def compare_matrix(
         # Runs 4 combinations: surface/string, surface/embedding, semantic/string, …
     """
     root = Path(output_dir)
+    # Every run must get the same files, even if the caller passed a generator.
+    paths = list(input_paths)
 
     res_methods = list(resolutions) if resolutions else [None]  # type: ignore[list-item]
 
@@ -134,7 +135,7 @@ def compare_matrix(
 
         runner = BenchmarkRunner(
             pipeline=pipeline_cls,
-            input_paths=list(input_paths),
+            input_paths=list(paths),
             output_dir=combo_dir,
             **runner_kwargs,
         )
@@ -149,15 +150,12 @@ def _write_comparison_summary(
     results: dict[str, BenchmarkResult],
     output_dir: Path,
 ) -> None:
-    """Write a summary table comparing all runs."""
-    import json
-
+    """Write the counts of all runs, without the heuristic score."""
     rows: list[dict[str, Any]] = []
     for name, r in results.items():
         rows.append(
             {
                 "variant": name,
-                "overall_score": r.overall_score,
                 "entities": r.num_entities,
                 "triples": r.num_triples,
                 "pipeline_variant": r.pipeline_variant,
@@ -169,3 +167,19 @@ def _write_comparison_summary(
     (output_dir / "comparison_summary.json").write_text(
         json.dumps(summary, indent=2, default=str), encoding="utf-8"
     )
+
+
+class _CallableModule(ModuleType):
+    """Let ``kglab.benchmark_pipeline.compare`` be both this module and the function.
+
+    Importing a submodule rebinds its name on the package, so a function exported under
+    the same name would be replaced by the module as soon as anything imported it.
+    """
+
+    def __call__(
+        self, pipelines: Mapping[str, Any], *, dataset: Dataset | Iterable[Document]
+    ) -> ComparisonReport:
+        return _compare(pipelines, dataset=dataset)
+
+
+sys.modules[__name__].__class__ = _CallableModule

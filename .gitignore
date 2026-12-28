@@ -3,9 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 dist/
-build/
-!kglab/kg_build/build/
-!kglab/kg_build/build/*.py
+/build/
 *.egg
 
 # Virtual environment
@@ -29,7 +27,9 @@ htmlcov/
 output/
 output_eval/
 generated_KGs/
-site/                          # mkdocs build output
+/site/
+/knowledge_graph.json
+/run_manifest.yaml
 data/external/
 data/wikipedia/*.jsonl
 data/wikipedia/*.jsonl.tmp
@@ -62,6 +62,3 @@ saved_sessions/
 
 .ruff_cache/
 .pytest_cache/
-
-
-output

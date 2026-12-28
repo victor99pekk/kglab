@@ -87,6 +87,7 @@ class DatasetCurationPipeline:
             shingle_fn=self.processor.word_shingles,
         )
         self._bge_token_counter: BgeTokenCounter | None = None
+        self.count_tokens: Callable[[str], int]
         if config.token_counter is None:
             self._bge_token_counter = BgeTokenCounter(
                 config.semantic_model, config.semantic_model_revision

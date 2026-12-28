@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from kglab._shared import Document
+from kglab._shared.stage_config import ExportConfig
 from kglab.kg_export.neo4j.builder import Neo4jGraphBuilder
 from kglab.pipelines._base import Pipeline
 
@@ -219,7 +220,7 @@ class StreamingPipeline(Pipeline):
         )
         return {"graph": None, "entities": [], "triples": [], "neo4j_stats": stats}
 
-    def export(self, kg: dict[str, Any] | None = None, config: Any = None) -> None:  # noqa: ARG002
+    def export(self, kg: dict[str, Any] | None = None, config: ExportConfig | None = None) -> None:
         """Export the KG from Neo4j to JSON (and optionally GraphML).
 
         Streams nodes and edges directly from the Neo4j cursor to disk so
@@ -272,7 +273,7 @@ class StreamingPipeline(Pipeline):
 
         print(f"[export] {node_count} nodes, {edge_count} edges → {json_path}")
 
-        if self._config.get("graphml"):
+        if self._config.get("graphml") or (config is not None and "graphml" in config.formats):
             _export_graphml_from_neo4j(
                 self._session,
                 self.output_dir / "knowledge_graph.graphml",
@@ -280,7 +281,15 @@ class StreamingPipeline(Pipeline):
 
     # ── Orchestration ──────────────────────────────────────────
 
-    def execute(self) -> dict[str, Any]:
+    def execute(
+        self,
+        input_paths: list[str | Path] | None = None,
+        output_dir: str | Path | None = None,
+        *,
+        export_config: ExportConfig | None = None,
+        cache: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
         """Full pipeline: connect → clear → preprocess → stream → export.
 
         Manages the Neo4j connection lifecycle so subclasses only need to
@@ -292,8 +301,8 @@ class StreamingPipeline(Pipeline):
             The KG summary dict (``graph=None``, ``neo4j_stats``, ...).
         """
         print(f"=== {self.__class__.__name__} ===")
-        print(f"Input:  {self.input_paths}")
-        print(f"Output: {self.output_dir}")
+        print(f"Input:  {self.input_paths if input_paths is None else input_paths}")
+        print(f"Output: {self.output_dir if output_dir is None else output_dir}")
         print(f"Neo4j:  {self._neo4j_uri}\n")
 
         self._connect()
@@ -302,11 +311,11 @@ class StreamingPipeline(Pipeline):
                 print("[neo4j] Clearing database...")
                 self._require_builder().clear_database()
 
-            return super().execute()
+            return super().execute(
+                input_paths, output_dir, export_config=export_config, cache=cache, force=force
+            )
         finally:
             self._disconnect()
-
-        print(f"\nDone — graph in Neo4j ({self._neo4j_uri}), artifacts in {self.output_dir}/")
 
     def execute_batched(
         self,

@@ -8,12 +8,6 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-try:
-    from datasketch import MinHash, MinHashLSH
-except ImportError:
-    MinHash = None  # type: ignore[assignment,misc]
-    MinHashLSH = None  # type: ignore[assignment,misc]
-
 logger = logging.getLogger(__name__)
 
 MINHASH_PERMUTATIONS = 128
@@ -64,11 +58,13 @@ class GlobalDeduplicator:
         self.last_matches: list[DuplicateMatch] = []
 
     def cluster(self, records: Sequence[dict[str, object]]) -> dict[str, DuplicateAssignment]:
-        if MinHash is None or MinHashLSH is None:
+        try:
+            from datasketch import MinHash, MinHashLSH
+        except ImportError as exc:
             raise ImportError(
-                "MinHash dedup requires 'datasketch'. Install the project's core "
-                "dependencies (datasketch is a required dependency)."
-            )
+                "MinHash requires datasketch. Install it with `uv sync --extra dedup`."
+            ) from exc
+
         parent = list(range(len(records)))
 
         def find(index: int) -> int:
@@ -84,7 +80,7 @@ class GlobalDeduplicator:
 
         matches: dict[tuple[int, int], DuplicateMatch] = {}
         exact: dict[str, int] = {}
-        signatures: list[object] = []
+        signatures = []
         gram_sets: list[set[str]] = []
         for index, record in enumerate(records):
             content = str(record["content"])
@@ -97,7 +93,10 @@ class GlobalDeduplicator:
                 self._record_match(matches, records, index, existing, "exact_hash", 1.0)
             else:
                 exact[content_hash] = index
-            signatures.append(self._minhash(grams))
+            signature = MinHash(num_perm=self.num_perm)
+            for gram in grams:
+                signature.update(gram.encode("utf-8"))
+            signatures.append(signature)
 
         lsh = MinHashLSH(threshold=self.threshold, num_perm=self.num_perm)
         for index, signature in enumerate(signatures):
@@ -127,12 +126,6 @@ class GlobalDeduplicator:
         )
         return self._assignments(records, groups, self.last_matches)
 
-    def _minhash(self, shingles: set[str]) -> object:
-        signature = MinHash(num_perm=self.num_perm)
-        for gram in shingles:
-            signature.update(gram.encode("utf-8"))
-        return signature
-
     @staticmethod
     def _grams(text: str) -> set[str]:
         return {text[index : index + 3] for index in range(max(len(text) - 2, 1))}
@@ -150,7 +143,7 @@ class GlobalDeduplicator:
         method: str,
         similarity: float,
     ) -> None:
-        key = tuple(sorted((first, second)))
+        key = min(first, second), max(first, second)
         current = matches.get(key)
         if current and current.similarity >= similarity:
             return
@@ -172,11 +165,15 @@ class GlobalDeduplicator:
         for match in matches:
             matches_by_record.setdefault(match.record_id, []).append(match)
             matches_by_record.setdefault(match.matched_record_id, []).append(match)
+
+        def priority(index: int) -> tuple[float, str]:
+            score = records[index]["quality_score"]
+            if not isinstance(score, (int, float, str)):
+                raise ValueError("quality_score must be numeric")
+            return -float(score), str(records[index]["doc_id"])
+
         for members in groups.values():
-            canonical_index = sorted(
-                members,
-                key=lambda i: (-float(records[i]["quality_score"]), str(records[i]["doc_id"])),
-            )[0]
+            canonical_index = min(members, key=priority)
             canonical_id = str(records[canonical_index]["doc_id"])
             cluster_id = (
                 f"dup-{min(str(records[i]['doc_id']) for i in members)}"
@@ -185,20 +182,21 @@ class GlobalDeduplicator:
             )
             for index in members:
                 record_id = str(records[index]["doc_id"])
-                evidence = sorted(
-                    matches_by_record.get(record_id, []),
+                evidence = min(
+                    matches_by_record.get(record_id, ()),
                     key=lambda match: (-match.similarity, match.method, match.matched_record_id),
-                )[0:1]
+                    default=None,
+                )
                 assignments[record_id] = DuplicateAssignment(
                     cluster_id=cluster_id,
                     canonical_id=canonical_id,
                     is_duplicate=len(members) > 1 and index != canonical_index,
-                    method=evidence[0].method if evidence else None,
-                    similarity=evidence[0].similarity if evidence else None,
+                    method=evidence.method if evidence else None,
+                    similarity=evidence.similarity if evidence else None,
                     matched_record_id=(
-                        evidence[0].matched_record_id
-                        if evidence and evidence[0].record_id == record_id
-                        else evidence[0].record_id
+                        evidence.matched_record_id
+                        if evidence and evidence.record_id == record_id
+                        else evidence.record_id
                         if evidence
                         else None
                     ),

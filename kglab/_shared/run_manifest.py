@@ -8,10 +8,42 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+
+_SENSITIVE = re.compile(
+    r"password|passwd|secret|private_?key|api_?key|credential|authorization|cookie"
+    r"|(?:^|_)(?:access|auth|bearer|refresh|hf)?_?token$",
+    re.IGNORECASE,
+)
+_USERINFO = re.compile(r"(://)[^/?#\s]*@")
+_QUERY_SECRET = re.compile(
+    r"([?&](?:[^&=]*(?:token|key|password|signature|secret))=)[^&#\s]*", re.I
+)
+
+
+def redact(value: Any) -> Any:
+    """Copy nested options to plain data, without credentials or arbitrary reprs."""
+    if isinstance(value, Mapping):
+        return {
+            str(key): "[redacted]"
+            if _SENSITIVE.search(str(key).replace("-", "_"))
+            else redact(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [redact(item) for item in value]
+    if isinstance(value, Path):
+        value = str(value)
+    if isinstance(value, str):
+        return _QUERY_SECRET.sub(r"\1[redacted]", _USERINFO.sub(r"\1[redacted]@", value))
+    if value is None or isinstance(value, int | float | bool):
+        return value
+    return f"<{type(value).__name__}>"
 
 
 def _find_next_run_index(base_dir: Path) -> int:
@@ -75,6 +107,7 @@ class RunManifest:
     ontology: dict[str, Any] | None = None
 
     # ── Run metadata ──────────────────────────────────────────
+    input_digest: str | None = None
     run_index: int | None = None
     """Auto-incremented index under ``generated_KGs/`` (e.g. 0 for ``KG_0``)."""
 
@@ -109,6 +142,8 @@ class RunManifest:
             "results": self.results,
         }
 
+        if self.input_digest is not None:
+            d["run"]["input_digest"] = self.input_digest
         if self.run_index is not None:
             d["run"]["run_index"] = self.run_index
         if self.run_duration_seconds is not None:
@@ -135,7 +170,7 @@ class RunManifest:
         if self.extra:
             d["extra"] = self.extra
 
-        return d
+        return cast(dict[str, Any], redact(d))
 
     def dump_yaml(self, path: Path) -> None:
         """Write the manifest as YAML to *path*."""
@@ -143,7 +178,7 @@ class RunManifest:
 
         d = self.to_dict()
         path.write_text(
-            yaml.dump(d, default_flow_style=False, sort_keys=False, allow_unicode=True),
+            yaml.safe_dump(d, default_flow_style=False, sort_keys=False, allow_unicode=True),
             encoding="utf-8",
         )
         print(f"[manifest] → {path}")

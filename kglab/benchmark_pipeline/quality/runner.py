@@ -1,7 +1,8 @@
 """Quality filter benchmark — compare garbage detection against gold labels.
 
-Each pipeline's quality filter thresholds are tested against gold keep/reject
-labels.
+The document quality filter of ``Baseline.preprocess`` is run with each pipeline's own
+thresholds and compared with gold keep/reject labels. A pipeline with another
+``preprocess`` is reported as unsupported, since its filter is unknown.
 
 Gold dataset format (JSONL)::
 
@@ -16,11 +17,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from kglab._shared import Document
 from kglab.benchmark_pipeline._bundled import bundled_data_dir
+from kglab.benchmark_pipeline.chunking._stage import runs_baseline, unsupported
 from kglab.benchmark_pipeline.report import StageResult
 from kglab.data import Data
 from kglab.pipelines import Pipeline
-from kglab.preprocess.quality import QualityProfiler, QualityThresholds
+from kglab.preprocess import quality
 
 #: Gold dataset format (JSONL) — one record per line.
 DATASET_FORMAT = (
@@ -31,10 +34,6 @@ DATASET_FORMAT = (
 #: Default location for the gold quality dataset when no ``dataset`` is passed —
 #: the file bundled with the library (no cwd or repo-layout assumptions).
 _DEFAULT_DATASET = str(bundled_data_dir() / "quality_gold.jsonl")
-
-#: Default quality thresholds used when a pipeline exposes no preprocessing summary.
-_DEFAULT_MIN_CHARS = 200
-_DEFAULT_MIN_WORDS = 40
 
 
 class QualityFilterRunner:
@@ -93,7 +92,7 @@ class QualityFilterRunner:
             holds ``accuracy``, ``precision``, ``recall``, ``f1``,
             ``runtime_seconds`` and the thresholds used.  A pipeline that
             fails raises — failures are never silently reported as zeroed
-            metrics.
+            metrics.  An unsupported pipeline has only ``status`` and ``reason``.
         """
         # Ensure the gold dataset is available. ``bench_quality`` (TACRED)
         # is license-gated — ``Data.download`` raises ``RuntimeError`` until
@@ -101,17 +100,27 @@ class QualityFilterRunner:
         Data.download("bench_quality", path=self.dataset)
 
         gold = _load_gold(self.dataset)
+        y_true = [record["label"] for record in gold]
 
         results: dict[str, Any] = {}
         for name, pipeline in pipelines.items():
-            min_chars, min_words = _extract_thresholds(pipeline)
-
+            if not runs_baseline(pipeline, "preprocess"):
+                results[name] = unsupported(
+                    f"{type(pipeline).__name__} does not run Baseline.preprocess(), so its "
+                    "quality filter is unknown"
+                )
+                continue
+            if getattr(pipeline, "local_recipe", None) is not None:
+                results[name] = unsupported("The local recipe runs no quality filter")
+                continue
+            settings = vars(pipeline)
+            min_chars, min_words = settings["quality_min_chars"], settings["quality_min_words"]
             t0 = time.perf_counter()
-            y_true = [record["label"] for record in gold]
-            y_pred = [_predict(record["text"], min_chars, min_words) for record in gold]
+            y_pred = _predict([record["text"] for record in gold], min_chars, min_words)
             elapsed_s = time.perf_counter() - t0
 
-            metrics = _score(y_true, y_pred)
+            metrics: dict[str, Any] = {**_score(y_true, y_pred)}
+            metrics["status"] = "scored"
             metrics["runtime_seconds"] = round(elapsed_s, 4)
             metrics["n_samples"] = len(gold)
             metrics["quality_min_chars"] = min_chars
@@ -156,46 +165,13 @@ def _load_gold(dataset: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _extract_thresholds(pipeline: Pipeline) -> tuple[int, int]:
-    """Read quality thresholds from a pipeline's preprocessing knobs.
-
-    Falls back to library defaults when the pipeline has no
-    ``preprocess_summary`` (e.g. fully custom ``Pipeline`` subclasses that
-    override ``preprocess()``).
-
-    Args:
-        pipeline: The pipeline instance to inspect.
-
-    Returns:
-        ``(min_chars, min_words)`` thresholds for the quality filter.
-    """
-    summary = getattr(pipeline, "preprocess_summary", None)
-    if summary is None:
-        return _DEFAULT_MIN_CHARS, _DEFAULT_MIN_WORDS
-    return int(summary.get("quality_min_chars", _DEFAULT_MIN_CHARS)), int(
-        summary.get("quality_min_words", _DEFAULT_MIN_WORDS)
-    )
-
-
-def _predict(text: str, min_chars: int, min_words: int) -> str:
-    """Predict ``"keep"`` or ``"reject"`` for a single text.
-
-    Uses ``QualityProfiler`` with the pipeline's thresholds — the same
-    decision logic as the preprocess ``quality`` stage.
-
-    Args:
-        text: Raw text to evaluate.
-        min_chars: Minimum character count to keep a text.
-        min_words: Minimum word count to keep a text.
-
-    Returns:
-        ``"keep"`` when the text passes the quality profile, else ``"reject"``.
-    """
-    profiler = QualityProfiler(
-        thresholds=QualityThresholds(min_chars=min_chars, min_words=min_words)
-    )
-    profile = profiler.profile(text)
-    return "keep" if profile.accepted else "reject"
+def _predict(texts: list[str], min_chars: int, min_words: int) -> list[str]:
+    """Run the filter call of ``Baseline.preprocess`` and label each text ``keep`` or ``reject``."""
+    documents = [Document(content=text, doc_id=str(i)) for i, text in enumerate(texts)]
+    kept = {
+        doc.doc_id for doc in quality.filter(documents, min_chars=min_chars, min_words=min_words)
+    }
+    return ["keep" if doc.doc_id in kept else "reject" for doc in documents]
 
 
 def _score(y_true: list[str], y_pred: list[str]) -> dict[str, float]:
